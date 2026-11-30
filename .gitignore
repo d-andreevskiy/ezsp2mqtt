@@ -1,0 +1,16 @@
+# Сборочные артефакты Cargo (включая aarch64-unknown-linux-gnu)
+/target/
+
+# Локальные переопределения конфигурации Cargo и редакторов
+.cargo/config
+.cargo/config.toml
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Временные файлы и дампы логов
+*.log
+*.tmp
+*.bak

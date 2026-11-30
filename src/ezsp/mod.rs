@@ -1,0 +1,245 @@
+pub mod callbacks;
+pub mod radio;
+pub mod setup;
+
+use crate::ash::{ash_randomize, decode_ash_frame, stuff_and_frame};
+use crate::devices::{self, DiscoveryTask};
+use crate::log_ts;
+use crate::mqtt::MqttCommand;
+use crate::utils::{gpio_set, is_ash_debug};
+use serialport::{DataBits, FlowControl, Parity, StopBits};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::sync::mpsc::Sender;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const ZIGBEE_PORT: &str = "/dev/ttyUSB1";
+const ZIGBEE_BAUD: u32 = 115200;
+const ZIGBEE_RESET_GPIO: u32 = 80;
+const ZIGBEE_POWER_GPIO: u32 = 101;
+
+fn reset_zigbee() {
+    gpio_set(ZIGBEE_POWER_GPIO, 1);
+    gpio_set(ZIGBEE_RESET_GPIO, 0);
+    thread::sleep(Duration::from_millis(100));
+    gpio_set(ZIGBEE_RESET_GPIO, 1);
+    thread::sleep(Duration::from_millis(800));
+}
+
+pub fn parse_ezsp_v8_frame(payload: &[u8]) -> Option<(u16, &[u8])> {
+    if payload.len() >= 5 && payload.get(2) == Some(&0x01) {
+        let fid = u16::from_le_bytes([
+            payload.get(3).copied().unwrap_or(0),
+            payload.get(4).copied().unwrap_or(0),
+        ]);
+        Some((fid, payload.get(5..).unwrap_or(&[])))
+    } else if payload.len() >= 3 {
+        Some((
+            payload.get(2).copied().unwrap_or(0) as u16,
+            payload.get(3..).unwrap_or(&[]),
+        ))
+    } else {
+        None
+    }
+}
+
+pub struct EzspHost {
+    port: Box<dyn serialport::SerialPort>,
+    frm_num: u8,
+    ack_num: u8,
+    ezsp_seq: u8,
+    pub coord_eui64: [u8; 8],
+    pub pending_zdo: Vec<DiscoveryTask>,
+    pub nodes_by_eui: HashMap<[u8; 8], u16>,
+    pub eui_by_node: HashMap<u16, [u8; 8]>,
+    pub mqtt_tx: Sender<(String, String)>,
+}
+
+impl EzspHost {
+    pub fn new(mqtt_tx: Sender<(String, String)>) -> Self {
+        reset_zigbee();
+        let mut port = serialport::new(ZIGBEE_PORT, ZIGBEE_BAUD)
+            .data_bits(DataBits::Eight)
+            .parity(Parity::None)
+            .stop_bits(StopBits::One)
+            .flow_control(FlowControl::Software)
+            .timeout(Duration::from_millis(20))
+            .open()
+            .expect("Не удалось открыть /dev/ttyUSB1");
+
+        let _ = port.clear(serialport::ClearBuffer::All);
+        port.write_all(&[0x1A, 0xC0, 0x38, 0xBC, 0x7E]).unwrap();
+        port.flush().unwrap();
+
+        let mut host = Self {
+            port,
+            frm_num: 0,
+            ack_num: 0,
+            ezsp_seq: 0,
+            coord_eui64: [0u8; 8],
+            pending_zdo: Vec::new(),
+            nodes_by_eui: HashMap::new(),
+            eui_by_node: HashMap::new(),
+            mqtt_tx,
+        };
+
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) {
+            if let Some((ctrl, _)) = host.read_frame(200) {
+                if ctrl == 0xC1 {
+                    log_ts!("[ASHv2] Получен RSTACK, канал готов!");
+                    break;
+                }
+            }
+        }
+        host
+    }
+
+    fn send_ack(&mut self) {
+        let ctrl = 0x80 | (self.ack_num & 0x07);
+        let frame = stuff_and_frame(std::slice::from_ref(&ctrl));
+        let _ = self.port.write_all(&frame);
+        let _ = self.port.flush();
+    }
+
+    pub fn read_frame(&mut self, timeout_ms: u64) -> Option<(u8, Vec<u8>)> {
+        let start = Instant::now();
+        let mut raw = Vec::new();
+        let mut byte = [0u8; 1];
+
+        while start.elapsed() < Duration::from_millis(timeout_ms) {
+            if let Ok(1) = self.port.read(&mut byte) {
+                let b = byte.first().copied().unwrap_or(0);
+                if b == 0x1A {
+                    raw.clear();
+                    continue;
+                }
+                raw.push(b);
+                if raw.len() > 256 {
+                    raw.clear();
+                    continue;
+                }
+                if b == 0x7E && raw.len() > 2 {
+                    if let Some((ctrl, payload)) = decode_ash_frame(&raw) {
+                        if (ctrl & 0x80) == 0 {
+                            let rx_frm = (ctrl >> 4) & 0x07;
+                            self.ack_num = (rx_frm + 1) & 0x07;
+                            self.send_ack();
+
+                            if let Some((fid, _)) = parse_ezsp_v8_frame(&payload) {
+                                if fid != 0x0005 && is_ash_debug() {
+                                    log_ts!(
+                                        "[ASH IN] ctrl=0x{:02X} fid=0x{:04X} payload={:02X?}",
+                                        ctrl,
+                                        fid,
+                                        payload
+                                    );
+                                }
+                            }
+                        }
+                        return Some((ctrl, payload));
+                    }
+                    raw.clear();
+                }
+            }
+        }
+        None
+    }
+
+    pub fn send_ezsp(&mut self, frame_id: u16, params: &[u8]) -> Option<Vec<u8>> {
+        let seq = self.ezsp_seq;
+        self.ezsp_seq = self.ezsp_seq.wrapping_add(1);
+
+        let mut ezsp_pkt = Vec::with_capacity(5 + params.len());
+        ezsp_pkt.push(seq);
+        ezsp_pkt.push(0x00);
+
+        if frame_id == 0x0000 {
+            ezsp_pkt.push(0x00);
+        } else {
+            ezsp_pkt.push(0x01);
+            ezsp_pkt.extend_from_slice(&frame_id.to_le_bytes());
+        }
+        ezsp_pkt.extend_from_slice(params);
+
+        ash_randomize(&mut ezsp_pkt);
+
+        let ctrl = ((self.frm_num & 0x07) << 4) | (self.ack_num & 0x07);
+        self.frm_num = (self.frm_num + 1) & 0x07;
+
+        let mut ash_raw = vec![ctrl];
+        ash_raw.extend_from_slice(&ezsp_pkt);
+        let wire = stuff_and_frame(&ash_raw);
+
+        self.port.write_all(&wire).ok()?;
+        self.port.flush().ok()?;
+
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(1) {
+            if let Some((rx_ctrl, payload)) = self.read_frame(50) {
+                if (rx_ctrl & 0x80) != 0 {
+                    continue;
+                }
+                let fctrl = payload.get(1).copied().unwrap_or(0);
+                if (fctrl & 0x18) != 0 {
+                    callbacks::handle_async_callback(
+                        &payload,
+                        &mut self.pending_zdo,
+                        &mut self.nodes_by_eui,
+                        &mut self.eui_by_node,
+                        &self.mqtt_tx,
+                    );
+                    continue;
+                }
+                if payload.first().copied() != Some(seq) {
+                    continue;
+                }
+                let (_, body) = parse_ezsp_v8_frame(&payload)?;
+                return Some(body.to_vec());
+            }
+        }
+        None
+    }
+
+    pub fn process_pending_zdo(&mut self) {
+        let tasks: Vec<DiscoveryTask> = self.pending_zdo.drain(..).collect();
+        for task in tasks {
+            devices::execute_discovery_task(self, task);
+        }
+    }
+
+    pub fn handle_mqtt_command(&mut self, cmd: MqttCommand) {
+        match cmd {
+            MqttCommand::PermitJoin(secs) => {
+                log_ts!(
+                    "[MQTT CMD] {} сопряжение на {} сек",
+                    if secs > 0 { "Открываем" } else { "Закрываем" },
+                    secs
+                );
+                self.open_permit_join(secs);
+            }
+            MqttCommand::DeviceSet { target, payload } => {
+                let clean = target.trim().trim_start_matches("0x").trim_start_matches("0X");
+                let node_id_opt = if clean.len() <= 4 {
+                    u16::from_str_radix(clean, 16).ok()
+                } else if clean.len() == 16 {
+                    u64::from_str_radix(clean, 16).ok().and_then(|v| {
+                        let mut le = v.to_be_bytes();
+                        le.reverse();
+                        self.nodes_by_eui.get(&le).copied()
+                    })
+                } else {
+                    None
+                };
+
+                let Some(node_id) = node_id_opt else {
+                    log_ts!("[MQTT CMD] Неизвестное устройство: {}", target);
+                    return;
+                };
+
+                devices::dispatch_mqtt_command(self, node_id, &payload);
+            }
+        }
+    }
+}

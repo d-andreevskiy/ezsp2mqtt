@@ -1,0 +1,35 @@
+APP_NAME ?= zigbee_gw
+BTN_NAME ?= rk3328-button
+TARGET   ?= aarch64-unknown-linux-gnu
+TOOLCHAIN_DIR ?= /home/dima/novicare/rk3328/buildroot/output/rockchip_rk3328/host/bin
+LINKER   := $(TOOLCHAIN_DIR)/aarch64-buildroot-linux-gnu-gcc
+
+GATEWAY_IP   ?= 192.168.1.100
+GATEWAY_USER ?= root
+GATEWAY_DIR  ?= /root
+
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER = $(LINKER)
+export RUSTFLAGS = -C link-self-contained=no
+
+RELEASE_DIR := target/$(TARGET)/release
+BIN_PATH    := $(RELEASE_DIR)/$(APP_NAME)
+BTN_PATH    := $(RELEASE_DIR)/$(BTN_NAME)
+
+.PHONY: all build check clean deploy run
+
+all: build
+
+build:
+	cargo build --release --target $(TARGET) --bins
+
+check:
+	cargo check --target $(TARGET) --bins
+
+deploy: build
+	scp $(BIN_PATH) $(BTN_PATH) $(GATEWAY_USER)@$(GATEWAY_IP):$(GATEWAY_DIR)/
+
+run: deploy
+	ssh $(GATEWAY_USER)@$(GATEWAY_IP) "chmod +x $(GATEWAY_DIR)/$(APP_NAME) $(GATEWAY_DIR)/$(BTN_NAME) && $(GATEWAY_DIR)/$(APP_NAME)"
+
+clean:
+	cargo clean
