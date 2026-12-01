@@ -76,4 +76,22 @@ impl EzspHost {
 
         let _ = self.send_ezsp(0x0034, &params);
     }
+
+    pub fn send_zdo_broadcast(&mut self, cluster_id: u16, zdo_payload: &[u8]) {
+        let mut bcast = Vec::with_capacity(14 + zdo_payload.len());
+        bcast.extend_from_slice(&0xFFFDu16.to_le_bytes()); // Все включённые устройства (RxOnWhenIdle)
+        bcast.extend_from_slice(&0x0000u16.to_le_bytes());
+        bcast.extend_from_slice(&cluster_id.to_le_bytes());
+        bcast.push(0x00);
+        bcast.push(0x00);
+        bcast.extend_from_slice(&0x0140u16.to_le_bytes());
+        bcast.extend_from_slice(&0x0000u16.to_le_bytes());
+        bcast.push(0x00);
+        bcast.push(0x01);
+        bcast.push(zdo_payload.len() as u8);
+        bcast.extend_from_slice(zdo_payload);
+   
+        let _ = self.send_ezsp(0x0036, &bcast);
+    }
+   
 }

@@ -60,6 +60,8 @@ fn main() {
     ezsp.register_endpoint_1();
     ezsp.init_or_form_network();
     thread::sleep(Duration::from_millis(800));
+    ezsp.sync_devices_from_ncp();
+    devices::print_mesh_topology();
 
     if let Some(resp) = ezsp.send_ezsp(0x0028, &[]) {
         if resp.len() >= 14 {

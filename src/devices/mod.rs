@@ -13,11 +13,27 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Clone, Debug)]
+pub struct MeshLink {
+    pub from: u16,
+    pub to: u16,
+    pub to_mac: [u8; 8],
+    pub dev_type: u8,     // 0=Coord, 1=Router, 2=EndDevice
+    pub relationship: u8, // 0=Parent, 1=Child, 2=Sibling
+    pub lqi: u8,
+}
+
 static ZCL_CMD_SEQ: AtomicU8 = AtomicU8::new(1);
 
 pub fn next_zcl_seq() -> u8 {
     let s = ZCL_CMD_SEQ.fetch_add(1, Ordering::Relaxed);
-    if s == 0 { 1 } else { s }
+    if s == 0 {
+        1
+    } else {
+        s
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +63,82 @@ pub struct ZclPacketCtx<'a> {
     pub mqtt_tx: &'a Sender<(String, String)>,
 }
 
+fn mesh_links() -> &'static Mutex<Vec<MeshLink>> {
+    static LINKS: OnceLock<Mutex<Vec<MeshLink>>> = OnceLock::new();
+    LINKS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+pub fn add_mesh_link(from: u16, to: u16, to_mac: [u8; 8], dev_type: u8, relationship: u8, lqi: u8) {
+    if to == 0xFFFF || to_mac == [0u8; 8] || to_mac == [0xFF; 8] {
+        return;
+    }
+    if let Ok(mut list) = mesh_links().lock() {
+        let prev_lqi = list
+            .iter()
+            .find(|x| x.from == from && x.to == to)
+            .map(|x| x.lqi)
+            .unwrap_or(0);
+        let final_lqi = if lqi == 0 && prev_lqi > 0 { prev_lqi } else { lqi };
+
+        list.retain(|x| !(x.from == from && x.to == to));
+        list.push(MeshLink {
+            from,
+            to,
+            to_mac,
+            dev_type,
+            relationship,
+            lqi: final_lqi,
+        });
+    }
+}
+
+
+pub fn clear_mesh_links() {
+    if let Ok(mut list) = mesh_links().lock() {
+        list.clear();
+    }
+}
+
+pub fn print_mesh_topology() {
+    let links = mesh_links().lock().map(|l| l.clone()).unwrap_or_default();
+    log_ts!("=== ТОПОЛОГИЯ ZIGBEE MESH-СЕТИ ===");
+    log_ts!("[0x0000] Координатор (RK3328)");
+
+    let direct: Vec<MeshLink> = links
+        .iter()
+        .filter(|l| l.from == 0x0000 && l.to != 0x0000)
+        .cloned()
+        .collect();
+
+    let direct_ids: std::collections::HashSet<u16> = direct.iter().map(|l| l.to).collect();
+
+    for l in &direct {
+        let kind = if l.dev_type == 1 { "Router" } else { "Sensor" };
+        log_ts!(
+            "  ├─ [0x{:04X}] {} ({}) — LQI: {}",
+            l.to,
+            kind,
+            crate::utils::format_eui64_hex(&l.to_mac),
+            l.lqi
+        );
+
+        // Показываем все узлы, подключённые через этот роутер (и не висящие напрямую на координаторе)
+        for sub in links
+            .iter()
+            .filter(|s| s.from == l.to && s.to != 0x0000 && !direct_ids.contains(&s.to))
+        {
+            let sub_kind = if sub.dev_type == 1 { "Router" } else { "Sensor" };
+            log_ts!(
+                "  │    └─ [0x{:04X}] {} ({}) — LQI: {}",
+                sub.to,
+                sub_kind,
+                crate::utils::format_eui64_hex(&sub.to_mac),
+                sub.lqi
+            );
+        }
+    }
+}
+
 /// Диспетчер исходящих MQTT-команд -> базовые и профильные модули
 pub fn dispatch_mqtt_command(host: &mut EzspHost, node_id: u16, payload: &str) {
     let seq = next_zcl_seq();
@@ -64,7 +156,25 @@ pub fn dispatch_mqtt_command(host: &mut EzspHost, node_id: u16, payload: &str) {
 
 /// Диспетчер входящих ZCL-пакетов от устройств
 pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
+    let sender = ctx.sender;
+    let src_ep = ctx.src_ep;
+
     match ctx.cluster_id {
+        0x0000 => common::handle_basic_cluster(&ctx),
+        0x0001 => {
+            let cmd = ctx.zcl_data.get(2).copied().unwrap_or(0);
+            if cmd == 0x0A && !motion_sensor::is_sensor_active(sender) {
+                motion_sensor::mark_sensor_active(sender);
+                ctx.pending_zdo.push(DiscoveryTask::EnrollDevice {
+                    node_id: sender,
+                    ep: src_ep,
+                    has_basic: false,
+                    has_battery: false,
+                    has_ias: true,
+                });
+            }
+        }
+
         0x0000 => common::handle_basic_cluster(&ctx),
         0x000A => common::handle_time_cluster(&mut ctx),
         0x0500 => motion_sensor::handle_ias_cluster(&mut ctx),
@@ -76,14 +186,16 @@ pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
     common::maybe_send_default_response(&mut ctx);
 }
 
-
 pub fn execute_discovery_task(host: &mut EzspHost, task: DiscoveryTask) {
     match task {
         DiscoveryTask::ActiveEp(node_id) => {
             let seq = next_zcl_seq();
             let mut payload = vec![seq];
             payload.extend_from_slice(&node_id.to_le_bytes());
-            log_ts!("[DISCOVERY] Запрашиваем активные эндпоинты у 0x{:04X}...", node_id);
+            log_ts!(
+                "[DISCOVERY] Запрашиваем активные эндпоинты у 0x{:04X}...",
+                node_id
+            );
             host.send_zdo_request(node_id, 0x0005, &payload);
             thread::sleep(Duration::from_millis(40));
         }
@@ -95,7 +207,13 @@ pub fn execute_discovery_task(host: &mut EzspHost, task: DiscoveryTask) {
             host.send_zdo_request(node_id, 0x0004, &payload);
             thread::sleep(Duration::from_millis(40));
         }
-        DiscoveryTask::EnrollDevice { node_id, ep, has_basic, has_battery, has_ias } => {
+        DiscoveryTask::EnrollDevice {
+            node_id,
+            ep,
+            has_basic,
+            has_battery,
+            has_ias,
+        } => {
             common::enroll_base_device(host, node_id, ep, has_basic, has_battery);
             if has_ias {
                 motion_sensor::enroll_ias_zone(host, node_id, ep);
@@ -127,11 +245,27 @@ pub fn parse_zdo_and_discovery(
     let b = |slice: &[u8], idx: usize| -> u8 { slice.get(idx).copied().unwrap_or(0) };
 
     match cluster_id {
+        0x0006 if zcl_data.len() >= 1 => {
+            let rx_seq = b(zcl_data, 0);
+            log_ts!(
+                "[ZDO] Получен Match_Desc_req (seq=0x{:02X}) от 0x{:04X} -> отвечаем EP=1",
+                rx_seq,
+                sender
+            );
+            pending_zdo.push(DiscoveryTask::MatchDescReply(sender, rx_seq));
+        }
+
         0x0013 if zcl_data.len() >= 11 => {
             let nwk = u16::from_le_bytes([b(zcl_data, 1), b(zcl_data, 2)]);
             let mac = [
-                b(zcl_data, 3), b(zcl_data, 4), b(zcl_data, 5), b(zcl_data, 6),
-                b(zcl_data, 7), b(zcl_data, 8), b(zcl_data, 9), b(zcl_data, 10),
+                b(zcl_data, 3),
+                b(zcl_data, 4),
+                b(zcl_data, 5),
+                b(zcl_data, 6),
+                b(zcl_data, 7),
+                b(zcl_data, 8),
+                b(zcl_data, 9),
+                b(zcl_data, 10),
             ];
             nodes_by_eui.insert(mac, nwk);
             eui_by_node.insert(nwk, mac);
@@ -142,23 +276,30 @@ pub fn parse_zdo_and_discovery(
             );
             pending_zdo.push(DiscoveryTask::ActiveEp(nwk));
         }
-        0x0006 if zcl_data.len() >= 1 => {
-            let rx_seq = b(zcl_data, 0);
-            log_ts!("[ZDO] Получен Match_Desc_req (seq=0x{:02X}) от 0x{:04X} -> отвечаем EP=1", rx_seq, sender);
-            pending_zdo.push(DiscoveryTask::MatchDescReply(sender, rx_seq));
-        }
-        0x8005 if zcl_data.len() >= 5 => {
+        0x8000 if zcl_data.len() >= 12 => {
             let status = b(zcl_data, 1);
-            let nwk = u16::from_le_bytes([b(zcl_data, 2), b(zcl_data, 3)]);
-            let ep_count = b(zcl_data, 4) as usize;
-            if status == 0x00 && zcl_data.len() >= 5 + ep_count {
-                let eps = zcl_data.get(5..5 + ep_count).unwrap_or(&[]);
-                log_ts!("[ENDPOINTS] Устройство 0x{:04X} имеет эндпоинты: {:?}", nwk, eps);
-                for &ep in eps {
-                    pending_zdo.push(DiscoveryTask::SimpleDesc(nwk, ep));
-                }
+            if status == 0x00 {
+                let mac = [
+                    b(zcl_data, 2),
+                    b(zcl_data, 3),
+                    b(zcl_data, 4),
+                    b(zcl_data, 5),
+                    b(zcl_data, 6),
+                    b(zcl_data, 7),
+                    b(zcl_data, 8),
+                    b(zcl_data, 9),
+                ];
+                let nwk = u16::from_le_bytes([b(zcl_data, 10), b(zcl_data, 11)]);
+                nodes_by_eui.insert(mac, nwk);
+                eui_by_node.insert(nwk, mac);
+                log_ts!(
+                    "   └─ [ONLINE] Роутер MAC={} ответил -> NodeID=0x{:04X}",
+                    crate::utils::format_eui64_hex(&mac),
+                    nwk
+                );
             }
         }
+
         0x8004 if zcl_data.len() >= 12 => {
             let status = b(zcl_data, 1);
             let nwk = u16::from_le_bytes([b(zcl_data, 2), b(zcl_data, 3)]);
@@ -174,7 +315,10 @@ pub fn parse_zdo_and_discovery(
                 let mut in_clusters = Vec::new();
                 for _ in 0..in_cnt {
                     if pos + 2 <= d.len() {
-                        in_clusters.push(format!("0x{:04X}", u16::from_le_bytes([b(d, pos), b(d, pos + 1)])));
+                        in_clusters.push(format!(
+                            "0x{:04X}",
+                            u16::from_le_bytes([b(d, pos), b(d, pos + 1)])
+                        ));
                         pos += 2;
                     }
                 }
@@ -185,7 +329,10 @@ pub fn parse_zdo_and_discovery(
                     pos += 1;
                     for _ in 0..out_cnt {
                         if pos + 2 <= d.len() {
-                            out_clusters.push(format!("0x{:04X}", u16::from_le_bytes([b(d, pos), b(d, pos + 1)])));
+                            out_clusters.push(format!(
+                                "0x{:04X}",
+                                u16::from_le_bytes([b(d, pos), b(d, pos + 1)])
+                            ));
                             pos += 2;
                         }
                     }
@@ -202,14 +349,72 @@ pub fn parse_zdo_and_discovery(
 
                 if has_basic || has_battery || has_ias {
                     pending_zdo.push(DiscoveryTask::EnrollDevice {
-                        node_id: nwk, ep, has_basic, has_battery, has_ias,
+                        node_id: nwk,
+                        ep,
+                        has_basic,
+                        has_battery,
+                        has_ias,
                     });
                 }
             }
         }
+        0x8005 if zcl_data.len() >= 5 => {
+            let status = b(zcl_data, 1);
+            let nwk = u16::from_le_bytes([b(zcl_data, 2), b(zcl_data, 3)]);
+            let ep_count = b(zcl_data, 4) as usize;
+            if status == 0x00 && zcl_data.len() >= 5 + ep_count {
+                let eps = zcl_data.get(5..5 + ep_count).unwrap_or(&[]);
+                log_ts!(
+                    "[ENDPOINTS] Устройство 0x{:04X} имеет эндпоинты: {:?}",
+                    nwk,
+                    eps
+                );
+                for &ep in eps {
+                    pending_zdo.push(DiscoveryTask::SimpleDesc(nwk, ep));
+                }
+            }
+        }
+
+        // ZDO Mgmt_Lqi_rsp (0x8031) — список всех соседей роутера (2-й прыжок mesh-сети)
+        0x8031 if zcl_data.len() >= 5 => {
+            let status = b(zcl_data, 1);
+            let list_count = b(zcl_data, 4) as usize;
+            if status == 0x00 {
+                let mut pos = 5;
+                for _ in 0..list_count {
+                    if pos + 22 <= zcl_data.len() {
+                        let mut mac = [0u8; 8];
+                        mac.copy_from_slice(&zcl_data[pos + 8..pos + 16]);
+                        let nwk = u16::from_le_bytes([zcl_data[pos + 16], zcl_data[pos + 17]]);
+                        let flags = zcl_data[pos + 18];
+                        let dev_type = flags & 0x03;
+                        let relationship = (flags >> 4) & 0x07;
+                        let lqi = zcl_data[pos + 21];
+
+                        if mac != [0u8; 8] && mac != [0xFF; 8] && nwk != 0xFFFF {
+                            if nwk != 0x0000 {
+                                nodes_by_eui.insert(mac, nwk);
+                                eui_by_node.insert(nwk, mac);
+                            }
+                            add_mesh_link(sender, nwk, mac, dev_type, relationship, lqi);
+
+                        }
+                        pos += 22;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+
         _ => {
             if is_ash_debug() {
-                log_ts!("[ZDO 0x{:04X}] от 0x{:04X} -> {:02X?}", cluster_id, sender, zcl_data);
+                log_ts!(
+                    "[ZDO 0x{:04X}] от 0x{:04X} -> {:02X?}",
+                    cluster_id,
+                    sender,
+                    zcl_data
+                );
             }
         }
     }

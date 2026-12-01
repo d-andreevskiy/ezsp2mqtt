@@ -3,7 +3,27 @@ use crate::ezsp::EzspHost;
 use crate::log_ts;
 use std::thread;
 use std::time::Duration;
+use std::collections::HashSet;
+use std::sync::Mutex;
+use std::sync::OnceLock;
 
+fn enrolled_sensors() -> &'static Mutex<HashSet<u16>> {
+    static SET: OnceLock<Mutex<HashSet<u16>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub fn mark_sensor_active(node_id: u16) {
+    if let Ok(mut set) = enrolled_sensors().lock() {
+        set.insert(node_id);
+    }
+}
+
+pub fn is_sensor_active(node_id: u16) -> bool {
+    enrolled_sensors()
+        .lock()
+        .map(|set| set.contains(&node_id))
+        .unwrap_or(false)
+}
 pub fn enroll_ias_zone(host: &mut EzspHost, node_id: u16, ep: u8) {
     let mut write_cie = vec![0x00, 0x02, 0x02, 0x10, 0x00, 0xF0];
     write_cie.extend_from_slice(&host.coord_eui64);
@@ -34,6 +54,11 @@ pub fn enroll_ias_zone(host: &mut EzspHost, node_id: u16, ep: u8) {
 
     let cfg_rep_ias = [0x00, 0x07, 0x06, 0x00, 0x02, 0x00, 0x19, 0x00, 0x00, 0x10, 0x0E];
     host.send_zcl_unicast(node_id, ep, 0x0500, &cfg_rep_ias);
+    thread::sleep(Duration::from_millis(40));
+
+    // Принудительный Zone Enroll Response для ревизий Tuya (_TZ3000_zk2xi5uz),
+    // которые не отправляют Zone Enroll Request самостоятельно
+    host.send_zcl_unicast(node_id, ep, 0x0500, &[0x01, 0x09, 0x00, 0x00, 0x00]);
 
     log_ts!("[ENROLL] IAS Zone + Battery + Bind для 0x{:04X} выполнены.", node_id);
 }
@@ -44,30 +69,51 @@ pub fn send_zone_enroll_reply(host: &mut EzspHost, node_id: u16, ep: u8, rx_seq:
 }
 
 pub fn handle_ias_cluster(ctx: &mut ZclPacketCtx<'_>) {
-    if ctx.zcl_data.len() < 3 { return; }
+    if ctx.zcl_data.len() < 3 {
+        return;
+    }
     let fctrl = ctx.zcl_data.first().copied().unwrap_or(0);
     let rx_seq = ctx.zcl_data.get(1).copied().unwrap_or(0);
     let cmd = ctx.zcl_data.get(2).copied().unwrap_or(0);
 
+    // 1. Cluster-specific: Zone Enroll Request (0x01) или Zone Status Change Notification (0x00)
     if (fctrl & 0x03) == 0x01 {
         if cmd == 0x01 {
-            ctx.pending_zdo.push(DiscoveryTask::ZoneEnrollReply(ctx.sender, ctx.src_ep, rx_seq));
+            ctx.pending_zdo
+                .push(DiscoveryTask::ZoneEnrollReply(ctx.sender, ctx.src_ep, rx_seq));
         } else if cmd == 0x00 && ctx.zcl_data.len() >= 5 {
             let status = u16::from_le_bytes([
                 ctx.zcl_data.get(3).copied().unwrap_or(0),
                 ctx.zcl_data.get(4).copied().unwrap_or(0),
             ]);
-            let motion = (status & 0x0001) != 0;
-            log_ts!(
-                ">>> [ДАТЧИК 0x{:04X} ({})] {}",
-                ctx.sender,
-                ctx.dev_topic_prefix,
-                if motion { "ДВИЖЕНИЕ!" } else { "нет движения" }
-            );
-            let _ = ctx.mqtt_tx.send((
-                format!("zigbee/{}/occupancy", ctx.dev_topic_prefix),
-                if motion { "true".to_string() } else { "false".to_string() },
-            ));
+            publish_motion(ctx, (status & 0x0001) != 0);
         }
     }
+    // 2. Global Report Attributes (cmd = 0x0A) для ZoneStatus (0x0002)
+    else if (fctrl & 0x03) == 0x00 && cmd == 0x0A && ctx.zcl_data.len() >= 8 {
+        let attr_id = u16::from_le_bytes([
+            ctx.zcl_data.get(3).copied().unwrap_or(0),
+            ctx.zcl_data.get(4).copied().unwrap_or(0),
+        ]);
+        if attr_id == 0x0002 {
+            let status = u16::from_le_bytes([
+                ctx.zcl_data.get(6).copied().unwrap_or(0),
+                ctx.zcl_data.get(7).copied().unwrap_or(0),
+            ]);
+            publish_motion(ctx, (status & 0x0001) != 0);
+        }
+    }
+}
+
+fn publish_motion(ctx: &ZclPacketCtx<'_>, motion: bool) {
+    log_ts!(
+        ">>> [ДАТЧИК 0x{:04X} ({})] {}",
+        ctx.sender,
+        ctx.dev_topic_prefix,
+        if motion { "ДВИЖЕНИЕ!" } else { "нет движения" }
+    );
+    let _ = ctx.mqtt_tx.send((
+        format!("zigbee/{}/occupancy", ctx.dev_topic_prefix),
+        if motion { "true".to_string() } else { "false".to_string() },
+    ));
 }

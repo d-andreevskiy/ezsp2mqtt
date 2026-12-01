@@ -1,5 +1,6 @@
 use super::EzspHost;
 use crate::log_ts;
+use crate::utils::format_eui64_hex;
 
 const FORCED_CHANNEL: u8 = 12;
 
@@ -154,5 +155,78 @@ impl EzspHost {
                 d.first().copied().unwrap_or(0xFF)
             );
         }
+    }
+    pub fn sync_devices_from_ncp(&mut self) {
+        log_ts!("[NCP] Читаем список привязанных устройств из NVRAM модема...");
+        crate::devices::clear_mesh_links();
+
+        // 0. Широковещательная перекличка всех включённых роутеров (лампы, розетки)
+        self.send_zdo_broadcast(0x0031, &[0x01, 0x00]);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+
+        // 1. Читаем таблицу соседей координатора: EZSP 0x0079 getNeighbor(index)
+        for n_idx in 0..16u8 {
+            if let Some(d) = self.send_ezsp(0x0079, &[n_idx]) {
+                if d.first().copied() == Some(0x00) && d.len() >= 15 {
+                    let node_id = u16::from_le_bytes([d[1], d[2]]);
+                    let lqi = d[3];
+                    let mut mac = [0u8; 8];
+                    mac.copy_from_slice(&d[7..15]);
+                    if mac != [0u8; 8] && node_id != 0xFFFF {
+                        self.nodes_by_eui.insert(mac, node_id);
+                        self.eui_by_node.insert(node_id, mac);
+                        crate::devices::add_mesh_link(0x0000, node_id, mac, 1, 2, lqi);
+                        log_ts!(
+                            "   └─ [Router {:02}] MAC={} | NodeID=0x{:04X} | LQI={}",
+                            n_idx,
+                            format_eui64_hex(&mac),
+                            node_id,
+                            lqi
+                        );
+                    }
+                }
+            }
+        }
+
+        // Опрашиваем таблицы соседей у каждого найденного роутера (2-й прыжок mesh-сети)
+        let routers: Vec<u16> = self.eui_by_node.keys().copied().collect();
+        for r_id in routers {
+            self.send_zdo_request(r_id, 0x0031, &[0x01, 0x00]);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        // 2. Читаем таблицу дочерних спящих устройств: EZSP 0x004A getChildData(index)
+        for c_idx in 0..32u8 {
+            if let Some(d) = self.send_ezsp(0x004A, &[c_idx]) {
+                if d.first().copied() == Some(0x00) && d.len() >= 12 {
+                    let mut mac = [0u8; 8];
+                    mac.copy_from_slice(&d[1..9]);
+                    let node_id = u16::from_le_bytes([d[10], d[11]]);
+
+                    if mac != [0u8; 8] && node_id != 0xFFFF {
+                        self.nodes_by_eui.insert(mac, node_id);
+                        self.eui_by_node.insert(node_id, mac);
+                        crate::devices::add_mesh_link(0x0000, node_id, mac, 2, 1, 255);
+                        log_ts!(
+                            "   └─ [Child {:02}] MAC={} | NodeID=0x{:04X}",
+                            c_idx,
+                            format_eui64_hex(&mac),
+                            node_id
+                        );
+                    }
+                }
+            }
+        }
+
+        // Вычитываем пришедшие ответы 0x8031 из буфера UART до отрисовки дерева
+        for _ in 0..10 {
+            let _ = self.send_ezsp(0x0005, &[]);
+        }
+
+        log_ts!(
+            "[NCP] Загружено устройств из модема: {} (активных NodeID: {})",
+            self.nodes_by_eui.len(),
+            self.eui_by_node.len()
+        );
     }
 }
