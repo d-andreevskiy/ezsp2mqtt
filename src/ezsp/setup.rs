@@ -128,6 +128,13 @@ impl EzspHost {
                 let _ = self.send_ezsp(0x0055, &[0x00, 0x03]);
                 let _ = self.send_ezsp(0x0055, &[0x07, 0x01]);
                 let _ = self.send_ezsp(0x0055, &[0x08, 0x00]);
+                // Устанавливаем мощность передатчика радиомодуля +4 dBm
+                if let Some(d) = self.send_ezsp(0x002C, &[4i8 as u8]) {
+                    log_ts!(
+                        "[EZSP] setRadioPower(+4 dBm): 0x{:02X}",
+                        d.first().copied().unwrap_or(0xFF)
+                    );
+                }
                 return;
             }
         }
@@ -135,6 +142,7 @@ impl EzspHost {
         log_ts!("[EZSP] NVRAM пуст, формируем сеть Zigbee 3.0...");
         let _ = self.send_ezsp(0x0055, &[0x00, 0x03]);
         let _ = self.send_ezsp(0x0055, &[0x07, 0x01]);
+        //        let _ = self.send_ezsp(0x0055, &[0x08, 0x00]);
         let _ = self.send_ezsp(0x0055, &[0x08, 0x00]);
 
         self.set_initial_security();

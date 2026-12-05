@@ -46,6 +46,7 @@ pub enum DiscoveryTask {
         has_basic: bool,
         has_battery: bool,
         has_ias: bool,
+        has_onoff: bool,
     },
     ZoneEnrollReply(u16, u8, u8),
     TimeReply(u16, u8, u8),
@@ -78,7 +79,11 @@ pub fn add_mesh_link(from: u16, to: u16, to_mac: [u8; 8], dev_type: u8, relation
             .find(|x| x.from == from && x.to == to)
             .map(|x| x.lqi)
             .unwrap_or(0);
-        let final_lqi = if lqi == 0 && prev_lqi > 0 { prev_lqi } else { lqi };
+        let final_lqi = if lqi == 0 && prev_lqi > 0 {
+            prev_lqi
+        } else {
+            lqi
+        };
 
         list.retain(|x| !(x.from == from && x.to == to));
         list.push(MeshLink {
@@ -91,7 +96,6 @@ pub fn add_mesh_link(from: u16, to: u16, to_mac: [u8; 8], dev_type: u8, relation
         });
     }
 }
-
 
 pub fn clear_mesh_links() {
     if let Ok(mut list) = mesh_links().lock() {
@@ -127,7 +131,11 @@ pub fn print_mesh_topology() {
             .iter()
             .filter(|s| s.from == l.to && s.to != 0x0000 && !direct_ids.contains(&s.to))
         {
-            let sub_kind = if sub.dev_type == 1 { "Router" } else { "Sensor" };
+            let sub_kind = if sub.dev_type == 1 {
+                "Router"
+            } else {
+                "Sensor"
+            };
             log_ts!(
                 "  │    └─ [0x{:04X}] {} ({}) — LQI: {}",
                 sub.to,
@@ -171,11 +179,11 @@ pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
                     has_basic: false,
                     has_battery: false,
                     has_ias: true,
+                    has_onoff: true,
                 });
             }
         }
 
-        0x0000 => common::handle_basic_cluster(&ctx),
         0x000A => common::handle_time_cluster(&mut ctx),
         0x0500 => motion_sensor::handle_ias_cluster(&mut ctx),
         0x0B04 => smart_plug::handle_electrical_cluster(&ctx),
@@ -188,6 +196,20 @@ pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
 
 pub fn execute_discovery_task(host: &mut EzspHost, task: DiscoveryTask) {
     match task {
+        DiscoveryTask::EnrollDevice {
+            node_id,
+            ep,
+            has_basic,
+            has_battery,
+            has_ias,
+            has_onoff,
+        } => {
+            host.ep_by_node.insert(node_id, ep);
+            common::enroll_base_device(host, node_id, ep, has_basic, has_battery, has_onoff);
+            if has_ias {
+                motion_sensor::enroll_ias_zone(host, node_id, ep);
+            }
+        }
         DiscoveryTask::ActiveEp(node_id) => {
             let seq = next_zcl_seq();
             let mut payload = vec![seq];
@@ -213,8 +235,9 @@ pub fn execute_discovery_task(host: &mut EzspHost, task: DiscoveryTask) {
             has_basic,
             has_battery,
             has_ias,
+            has_onoff
         } => {
-            common::enroll_base_device(host, node_id, ep, has_basic, has_battery);
+            common::enroll_base_device(host, node_id, ep, has_basic, has_battery, has_onoff);
             if has_ias {
                 motion_sensor::enroll_ias_zone(host, node_id, ep);
             }
@@ -346,14 +369,16 @@ pub fn parse_zdo_and_discovery(
                 let has_basic = in_clusters.iter().any(|c| c == "0x0000");
                 let has_battery = in_clusters.iter().any(|c| c == "0x0001");
                 let has_ias = in_clusters.iter().any(|c| c == "0x0500");
+                let has_onoff = in_clusters.iter().any(|c| c == "0x0006");
 
-                if has_basic || has_battery || has_ias {
+                if has_basic || has_battery || has_ias || has_onoff {
                     pending_zdo.push(DiscoveryTask::EnrollDevice {
                         node_id: nwk,
                         ep,
                         has_basic,
                         has_battery,
                         has_ias,
+                        has_onoff,
                     });
                 }
             }
@@ -397,7 +422,6 @@ pub fn parse_zdo_and_discovery(
                                 eui_by_node.insert(nwk, mac);
                             }
                             add_mesh_link(sender, nwk, mac, dev_type, relationship, lqi);
-
                         }
                         pos += 22;
                     } else {

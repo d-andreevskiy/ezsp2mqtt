@@ -53,6 +53,7 @@ pub struct EzspHost {
     pub pending_zdo: Vec<DiscoveryTask>,
     pub nodes_by_eui: HashMap<[u8; 8], u16>,
     pub eui_by_node: HashMap<u16, [u8; 8]>,
+    pub ep_by_node: HashMap<u16, u8>,
     pub mqtt_tx: Sender<(String, String)>,
 }
 
@@ -81,6 +82,7 @@ impl EzspHost {
             pending_zdo: Vec::new(),
             nodes_by_eui: HashMap::new(),
             eui_by_node: HashMap::new(),
+            ep_by_node: HashMap::new(),
             mqtt_tx,
         };
 
@@ -214,13 +216,20 @@ impl EzspHost {
             MqttCommand::PermitJoin(secs) => {
                 log_ts!(
                     "[MQTT CMD] {} сопряжение на {} сек",
-                    if secs > 0 { "Открываем" } else { "Закрываем" },
+                    if secs > 0 {
+                        "Открываем"
+                    } else {
+                        "Закрываем"
+                    },
                     secs
                 );
                 self.open_permit_join(secs);
             }
             MqttCommand::DeviceSet { target, payload } => {
-                let clean = target.trim().trim_start_matches("0x").trim_start_matches("0X");
+                let clean = target
+                    .trim()
+                    .trim_start_matches("0x")
+                    .trim_start_matches("0X");
                 let node_id_opt = if clean.len() <= 4 {
                     u16::from_str_radix(clean, 16).ok()
                 } else if clean.len() == 16 {
@@ -241,5 +250,9 @@ impl EzspHost {
                 devices::dispatch_mqtt_command(self, node_id, &payload);
             }
         }
+    }
+
+    pub fn device_ep(&self, node_id: u16) -> u8 {
+        self.ep_by_node.get(&node_id).copied().unwrap_or(1)
     }
 }

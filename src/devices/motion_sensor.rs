@@ -60,6 +60,8 @@ pub fn enroll_ias_zone(host: &mut EzspHost, node_id: u16, ep: u8) {
     // которые не отправляют Zone Enroll Request самостоятельно
     host.send_zcl_unicast(node_id, ep, 0x0500, &[0x01, 0x09, 0x00, 0x00, 0x00]);
 
+    mark_sensor_active(node_id);
+
     log_ts!("[ENROLL] IAS Zone + Battery + Bind для 0x{:04X} выполнены.", node_id);
 }
 

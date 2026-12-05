@@ -18,7 +18,8 @@ pub fn handle_mqtt_on_off(host: &mut EzspHost, node_id: u16, seq: u8, upper_payl
 
     if let Some(c) = zcl_cmd {
         log_ts!("[MQTT CMD] Отправляем ZCL On/Off (cmd=0x{:02X}) на 0x{:04X}", c, node_id);
-        host.send_zcl_unicast(node_id, 1, 0x0006, &[0x01, seq, c]);
+        let ep = host.device_ep(node_id);
+        host.send_zcl_unicast(node_id, ep, 0x0006, &[0x01, seq, c]);
     }
 }
 
@@ -29,6 +30,7 @@ pub fn enroll_base_device(
     ep: u8,
     has_basic: bool,
     has_battery: bool,
+    has_onoff: bool,
 ) {
     log_ts!("[ENROLL] Базовое рукопожатие для 0x{:04X} (EP={})...", node_id, ep);
 
@@ -43,6 +45,21 @@ pub fn enroll_base_device(
         host.send_zcl_unicast(node_id, ep, 0x0000, &write_tuya_magic);
         thread::sleep(Duration::from_millis(40));
     }
+
+    if has_onoff {
+        if let Some(&eui) = host.eui_by_node.get(&node_id) {
+            let mut bind = Vec::with_capacity(22);
+            bind.push(0x03);
+            bind.extend_from_slice(&eui);
+            bind.push(ep);
+            bind.extend_from_slice(&0x0006u16.to_le_bytes());
+            bind.push(0x03);
+            bind.extend_from_slice(&host.coord_eui64);
+            bind.push(0x01);
+            log_ts!("[BIND] Привязываем Cluster 0x0006 устройства 0x{:04X} (EP={})...", node_id, ep);
+            host.send_zdo_request(node_id, 0x0021, &bind);
+        }
+    }  
 
     if has_battery {
         let read_battery = [0x00, 0x04, 0x00, 0x20, 0x00, 0x21, 0x00];

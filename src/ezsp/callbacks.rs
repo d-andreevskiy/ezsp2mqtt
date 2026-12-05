@@ -76,8 +76,19 @@ pub fn handle_async_callback(
                     status, decision
                 );
                 pulse_led("led0:blue");
+
+                // decision: 0x00 = EMBER_USE_PRECONFIGURED_KEY (новое устройство),
+                //           0x03 = EMBER_NO_ACTION (переподключение знакомого устройства)
+                // status:   0x00 = STANDARD_SECURITY_SECURED_REJOIN, 0x01 = UNSECURED_JOIN
+                if (status == 0x00 || status == 0x01) && (decision == 0x00 || decision == 0x03) {
+                    let _ = mqtt_tx.send((
+                        "zigbee/bridge/event".to_string(),
+                        r#"{"type":"device_joined"}"#.to_string(),
+                    ));
+                }
             }
         }
+
         0x0045 => {
             if params.len() >= 19 {
                 let cluster_id = u16::from_le_bytes([
@@ -156,3 +167,4 @@ pub fn handle_async_callback(
         _ => {}
     }
 }
+    
