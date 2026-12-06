@@ -1,8 +1,9 @@
 pub mod common;
-pub mod lamp;
+// pub mod lamp;
 pub mod motion_sensor;
 pub mod smart_plug;
 pub mod tuya_smoke;
+pub mod dimmer;
 
 use crate::ezsp::EzspHost;
 use crate::log_ts;
@@ -21,7 +22,7 @@ pub struct MeshLink {
     pub to: u16,
     pub to_mac: [u8; 8],
     pub dev_type: u8,     // 0=Coord, 1=Router, 2=EndDevice
-    pub relationship: u8, // 0=Parent, 1=Child, 2=Sibling
+    // pub relationship: u8, // 0=Parent, 1=Child, 2=Sibling
     pub lqi: u8,
 }
 
@@ -69,7 +70,7 @@ fn mesh_links() -> &'static Mutex<Vec<MeshLink>> {
     LINKS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-pub fn add_mesh_link(from: u16, to: u16, to_mac: [u8; 8], dev_type: u8, relationship: u8, lqi: u8) {
+pub fn add_mesh_link(from: u16, to: u16, to_mac: [u8; 8], dev_type: u8, _relationship: u8, lqi: u8) {
     if to == 0xFFFF || to_mac == [0u8; 8] || to_mac == [0xFF; 8] {
         return;
     }
@@ -91,7 +92,7 @@ pub fn add_mesh_link(from: u16, to: u16, to_mac: [u8; 8], dev_type: u8, relation
             to,
             to_mac,
             dev_type,
-            relationship,
+            // relationship,
             lqi: final_lqi,
         });
     }
@@ -147,21 +148,6 @@ pub fn print_mesh_topology() {
     }
 }
 
-/// Диспетчер исходящих MQTT-команд -> базовые и профильные модули
-pub fn dispatch_mqtt_command(host: &mut EzspHost, node_id: u16, payload: &str) {
-    let seq = next_zcl_seq();
-    let upper = payload.to_uppercase();
-
-    // 1. Базовые команды (ON / OFF / TOGGLE для любых ламп, розеток и реле)
-    common::handle_mqtt_on_off(host, node_id, seq, &upper);
-
-    // 2. Команды ламп (яркость и цветовая температура)
-    lamp::handle_mqtt_command(host, node_id, payload);
-
-    // 3. Команды умной розетки (запрос напряжения, тока и мощности)
-    smart_plug::handle_mqtt_command(host, node_id, &upper);
-}
-
 /// Диспетчер входящих ZCL-пакетов от устройств
 pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
     let sender = ctx.sender;
@@ -184,6 +170,7 @@ pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
             }
         }
 
+        0x0006 | 0x0008 => dimmer::handle_dimmer_cluster(&ctx),
         0x000A => common::handle_time_cluster(&mut ctx),
         0x0500 => motion_sensor::handle_ias_cluster(&mut ctx),
         0x0B04 => smart_plug::handle_electrical_cluster(&ctx),
@@ -229,19 +216,7 @@ pub fn execute_discovery_task(host: &mut EzspHost, task: DiscoveryTask) {
             host.send_zdo_request(node_id, 0x0004, &payload);
             thread::sleep(Duration::from_millis(40));
         }
-        DiscoveryTask::EnrollDevice {
-            node_id,
-            ep,
-            has_basic,
-            has_battery,
-            has_ias,
-            has_onoff
-        } => {
-            common::enroll_base_device(host, node_id, ep, has_basic, has_battery, has_onoff);
-            if has_ias {
-                motion_sensor::enroll_ias_zone(host, node_id, ep);
-            }
-        }
+
         DiscoveryTask::ZoneEnrollReply(node_id, ep, rx_seq) => {
             motion_sensor::send_zone_enroll_reply(host, node_id, ep, rx_seq);
         }

@@ -4,25 +4,6 @@ use crate::log_ts;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Общая команда ON / OFF / TOGGLE (Cluster 0x0006) — работает для всех ламп, розеток и реле
-pub fn handle_mqtt_on_off(host: &mut EzspHost, node_id: u16, seq: u8, upper_payload: &str) {
-    let zcl_cmd = if upper_payload.contains("ON") && !upper_payload.contains("OFF") {
-        Some(0x01u8)
-    } else if upper_payload.contains("OFF") {
-        Some(0x00u8)
-    } else if upper_payload.contains("TOGGLE") {
-        Some(0x02u8)
-    } else {
-        None
-    };
-
-    if let Some(c) = zcl_cmd {
-        log_ts!("[MQTT CMD] Отправляем ZCL On/Off (cmd=0x{:02X}) на 0x{:04X}", c, node_id);
-        let ep = host.device_ep(node_id);
-        host.send_zcl_unicast(node_id, ep, 0x0006, &[0x01, seq, c]);
-    }
-}
-
 /// Базовое рукопожатие (чтение вендора/модели, Tuya magic, батарейка)
 pub fn enroll_base_device(
     host: &mut EzspHost,

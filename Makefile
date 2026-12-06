@@ -1,10 +1,10 @@
-APP_NAME ?= zigbee_gw
+APP_NAME ?= rk3328-zigbee
 BTN_NAME ?= rk3328-button
 TARGET   ?= aarch64-unknown-linux-gnu
 TOOLCHAIN_DIR ?= /home/dima/novicare/rk3328/buildroot/output/rockchip_rk3328/host/bin
 LINKER   := $(TOOLCHAIN_DIR)/aarch64-buildroot-linux-gnu-gcc
 
-GATEWAY_IP   ?= 192.168.1.100
+GATEWAY_IP   ?= 192.168.1.210
 GATEWAY_USER ?= root
 GATEWAY_DIR  ?= /root
 

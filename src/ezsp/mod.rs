@@ -242,12 +242,22 @@ impl EzspHost {
                     None
                 };
 
-                let Some(node_id) = node_id_opt else {
-                    log_ts!("[MQTT CMD] Неизвестное устройство: {}", target);
-                    return;
-                };
+                if let Some(node_id) = node_id_opt {
+                    let ep = self.device_ep(node_id);
+                    let upper = payload.to_uppercase();
+                    let handled = crate::devices::smart_plug::handle_mqtt_command(self, node_id, &upper)
+                        || crate::devices::dimmer::handle_mqtt_command(self, node_id, ep, &payload);
 
-                devices::dispatch_mqtt_command(self, node_id, &payload);
+                    if !handled {
+                        log_ts!(
+                            "[MQTT CMD] Неизвестная команда для 0x{:04X}: {}",
+                            node_id,
+                            payload
+                        );
+                    }
+                } else {
+                    log_ts!("[MQTT CMD] Неизвестный адрес устройства: {}", target);
+                }
             }
         }
     }

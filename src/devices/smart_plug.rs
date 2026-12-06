@@ -2,7 +2,7 @@ use crate::devices::{next_zcl_seq, ZclPacketCtx};
 use crate::ezsp::EzspHost;
 use crate::log_ts;
 
-pub fn handle_mqtt_command(host: &mut EzspHost, node_id: u16, upper_payload: &str) {
+pub fn handle_mqtt_command(host: &mut EzspHost, node_id: u16, upper_payload: &str) -> bool {
     if upper_payload.contains("GET") || upper_payload.contains("MEASURE") {
         let seq = next_zcl_seq();
         log_ts!("[PLUG 0x{:04X}] Запрашиваем V / A / W (Cluster 0x0B04)", node_id);
@@ -12,8 +12,11 @@ pub fn handle_mqtt_command(host: &mut EzspHost, node_id: u16, upper_payload: &st
             0x0B04,
             &[0x00, seq, 0x00, 0x05, 0x05, 0x08, 0x05, 0x0B, 0x05],
         );
+        return true;
     }
+    false
 }
+
 
 pub fn handle_electrical_cluster(ctx: &ZclPacketCtx<'_>) {
     if ctx.zcl_data.len() < 4 { return; }
