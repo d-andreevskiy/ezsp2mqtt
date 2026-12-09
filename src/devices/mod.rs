@@ -1,9 +1,9 @@
 pub mod common;
 // pub mod lamp;
+pub mod dimmer;
 pub mod motion_sensor;
 pub mod smart_plug;
 pub mod tuya_smoke;
-pub mod dimmer;
 
 use crate::ezsp::EzspHost;
 use crate::log_ts;
@@ -21,7 +21,7 @@ pub struct MeshLink {
     pub from: u16,
     pub to: u16,
     pub to_mac: [u8; 8],
-    pub dev_type: u8,     // 0=Coord, 1=Router, 2=EndDevice
+    pub dev_type: u8, // 0=Coord, 1=Router, 2=EndDevice
     // pub relationship: u8, // 0=Parent, 1=Child, 2=Sibling
     pub lqi: u8,
 }
@@ -37,7 +37,7 @@ pub fn next_zcl_seq() -> u8 {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum DiscoveryTask {
     ActiveEp(u16),
     SimpleDesc(u16, u8),
@@ -53,6 +53,7 @@ pub enum DiscoveryTask {
     TimeReply(u16, u8, u8),
     ZclDefaultResp(u16, u8, u16, u8, u8),
     MatchDescReply(u16, u8),
+    SetEndpoints(u16, Vec<u8>),
 }
 
 pub struct ZclPacketCtx<'a> {
@@ -70,7 +71,14 @@ fn mesh_links() -> &'static Mutex<Vec<MeshLink>> {
     LINKS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-pub fn add_mesh_link(from: u16, to: u16, to_mac: [u8; 8], dev_type: u8, _relationship: u8, lqi: u8) {
+pub fn add_mesh_link(
+    from: u16,
+    to: u16,
+    to_mac: [u8; 8],
+    dev_type: u8,
+    _relationship: u8,
+    lqi: u8,
+) {
     if to == 0xFFFF || to_mac == [0u8; 8] || to_mac == [0xFF; 8] {
         return;
     }
@@ -148,6 +156,67 @@ pub fn print_mesh_topology() {
     }
 }
 
+pub fn publish_bridge_state(host: &EzspHost) {
+    let links = mesh_links().lock().map(|l| l.clone()).unwrap_or_default();
+
+    // 1. Формируем JSON-карту связей для zigbee/bridge/map
+    let map_items: Vec<String> = links
+        .iter()
+        .map(|l| {
+            let kind = if l.dev_type == 1 { "Router" } else { "Sensor" };
+            format!(
+                r#"{{"from":"0x{:04X}","to":"0x{:04X}","mac":"{}","kind":"{}","lqi":{}}}"#,
+                l.from,
+                l.to,
+                crate::utils::format_eui64_hex(&l.to_mac),
+                kind,
+                l.lqi
+            )
+        })
+        .collect();
+    let map_json = format!("[{}]", map_items.join(","));
+
+    // 2. Формируем JSON-список всех устройств для zigbee/bridge/devices
+    let mut dev_items = Vec::new();
+    for (&mac, &nwk) in &host.nodes_by_eui {
+        if nwk == 0xFFFF || nwk == 0x0000 {
+            continue;
+        }
+        let mac_hex = crate::utils::format_eui64_hex(&mac);
+        // let ep = host.device_ep(nwk);
+
+        let link_info = links.iter().find(|l| l.to == nwk);
+        let lqi = link_info.map(|l| l.lqi).unwrap_or(255);
+        let is_sensor = link_info.map(|l| l.dev_type == 2).unwrap_or(false);
+        let dev_type = if is_sensor { "sensor" } else { "dimmer" };
+        let eps = host
+            .eps_by_node
+            .get(&nwk)
+            .cloned()
+            .unwrap_or_else(|| vec![host.device_ep(nwk)]);
+
+        dev_items.push(format!(
+            r#"{{"mac":"{}","nwk":"0x{:04X}","vendor":"Zigbee","model":"{}","type":"{}","lqi":{},"ep":{},"endpoints":{:?}}}"#,
+            mac_hex,
+            nwk,
+            if is_sensor { "Датчик движения" } else { "Светильник / Диммер" },
+            dev_type,
+            lqi,
+            eps.first().copied().unwrap_or(1),
+            eps
+        ));
+    }
+    let devs_json = format!("[{}]", dev_items.join(","));
+
+    // Публикуем через mqtt_tx (или с retain в главном цикле MQTT)
+    let _ = host
+        .mqtt_tx
+        .send(("zigbee/bridge/devices".to_string(), devs_json));
+    let _ = host
+        .mqtt_tx
+        .send(("zigbee/bridge/map".to_string(), map_json));
+}
+
 /// Диспетчер входящих ZCL-пакетов от устройств
 pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
     let sender = ctx.sender;
@@ -191,12 +260,14 @@ pub fn execute_discovery_task(host: &mut EzspHost, task: DiscoveryTask) {
             has_ias,
             has_onoff,
         } => {
-            host.ep_by_node.insert(node_id, ep);
+            host.add_device_ep(node_id, ep);
             common::enroll_base_device(host, node_id, ep, has_basic, has_battery, has_onoff);
             if has_ias {
                 motion_sensor::enroll_ias_zone(host, node_id, ep);
             }
+            publish_bridge_state(host);
         }
+
         DiscoveryTask::ActiveEp(node_id) => {
             let seq = next_zcl_seq();
             let mut payload = vec![seq];
@@ -216,7 +287,12 @@ pub fn execute_discovery_task(host: &mut EzspHost, task: DiscoveryTask) {
             host.send_zdo_request(node_id, 0x0004, &payload);
             thread::sleep(Duration::from_millis(40));
         }
-
+        DiscoveryTask::SetEndpoints(node_id, eps) => {
+            for ep in eps {
+                host.add_device_ep(node_id, ep);
+            }
+            publish_bridge_state(host);
+        }
         DiscoveryTask::ZoneEnrollReply(node_id, ep, rx_seq) => {
             motion_sensor::send_zone_enroll_reply(host, node_id, ep, rx_seq);
         }
@@ -363,13 +439,20 @@ pub fn parse_zdo_and_discovery(
             let nwk = u16::from_le_bytes([b(zcl_data, 2), b(zcl_data, 3)]);
             let ep_count = b(zcl_data, 4) as usize;
             if status == 0x00 && zcl_data.len() >= 5 + ep_count {
-                let eps = zcl_data.get(5..5 + ep_count).unwrap_or(&[]);
+                let eps: Vec<u8> = zcl_data
+                    .get(5..5 + ep_count)
+                    .unwrap_or(&[])
+                    .iter()
+                    .copied()
+                    .filter(|&e| e != 242 && e != 0)
+                    .collect();
                 log_ts!(
                     "[ENDPOINTS] Устройство 0x{:04X} имеет эндпоинты: {:?}",
                     nwk,
                     eps
                 );
-                for &ep in eps {
+                pending_zdo.push(DiscoveryTask::SetEndpoints(nwk, eps.clone()));
+                for &ep in &eps {
                     pending_zdo.push(DiscoveryTask::SimpleDesc(nwk, ep));
                 }
             }

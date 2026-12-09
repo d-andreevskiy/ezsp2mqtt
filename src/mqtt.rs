@@ -26,7 +26,8 @@ pub fn start_mqtt_worker() -> (Sender<(String, String)>, Receiver<MqttCommand>) 
 
         for notification in connection.iter() {
             while let Ok((topic, payload)) = pub_rx.try_recv() {
-                let _ = client.publish(topic, QoS::AtMostOnce, false, payload);
+                let retain = topic == "zigbee/bridge/devices" || topic == "zigbee/bridge/map";
+                let _ = client.publish(topic, QoS::AtMostOnce, retain, payload);
             }
 
             match notification {

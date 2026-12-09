@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RK3328 Zigbee & WAN Gateway</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <span class="dot" id="conn-dot"></span>
+    <span>RK3328 Gateway</span>
+  </div>
+  <nav>
+    <button class="active" onclick="switchTab('devices', this)">Устройства</button>
+    <button onclick="switchTab('mesh', this)">Карта сети</button>
+    <button onclick="switchTab('network', this)">WAN / LTE</button>
+  </nav>
+  <button class="btn-join" id="btn-join" onclick="toggleJoin()">+ Добавить устройство</button>
+</header>
+
+<main>
+  <!-- ВКЛАДКА 1: УСТРОЙСТВА -->
+  <section id="tab-devices" class="tab active">
+    <div class="grid" id="devices-grid"></div>
+  </section>
+
+  <!-- ВКЛАДКА 2: КАРТА MESH -->
+  <section id="tab-mesh" class="tab">
+    <div class="mesh-box">
+      <h3 class="mesh-title">Топология Zigbee Mesh</h3>
+      <div class="mesh-root">[0x0000] Координатор RK3328 (Канал 20, PAN 0x5650)</div>
+      <div id="mesh-tree"></div>
+    </div>
+  </section>
+
+  <!-- ВКЛАДКА 3: СЕТЬ WAN / LTE -->
+  <section id="tab-network" class="tab">
+    <div class="grid">
+      <div class="card">
+        <div class="dev-title">Проводной WAN (Ethernet eth0)</div>
+        <div id="eth-stats">
+          <div class="stat-line"><span>Статус линка</span><strong id="eth-link">—</strong></div>
+          <div class="stat-line"><span>IP-адрес</span><strong id="eth-ip">—</strong></div>
+          <div class="stat-line"><span>Шлюз</span><strong id="eth-gw">—</strong></div>
+        </div>
+        <div class="form-group mt-8">
+          <label for="eth-mode">Режим IPv4</label>
+          <select id="eth-mode" onchange="toggleStaticFields()">
+            <option value="dhcp">Автоматически (DHCP)</option>
+            <option value="static">Статический IP</option>
+          </select>
+        </div>
+        <div id="static-fields" class="hidden">
+          <div class="form-group">
+            <label for="eth-static-ip">IP / Маска (например 192.168.1.210/24)</label>
+            <input type="text" id="eth-static-ip">
+          </div>
+          <div class="form-group">
+            <label for="eth-static-gw">Шлюз по умолчанию</label>
+            <input type="text" id="eth-static-gw">
+          </div>
+          <div class="form-group">
+            <label for="eth-static-dns">DNS сервер</label>
+            <input type="text" id="eth-static-dns" value="8.8.8.8">
+          </div>
+        </div>
+        <button class="btn-save" onclick="saveEth()">Применить настройки Ethernet</button>
+      </div>
+
+      <div class="card">
+        <div class="dev-title">Сотовый модем (WAN Backup / LTE)</div>
+        <div id="lte-stats">
+          <div class="stat-line"><span>Модель модема</span><strong id="lte-model">—</strong></div>
+          <div class="stat-line"><span>Тип сети</span><strong id="lte-tech">—</strong></div>
+          <div class="stat-line"><span>Оператор</span><strong id="lte-op">—</strong></div>
+          <div class="stat-line"><span>Сигнал (CSQ/RSSI)</span><strong id="lte-sig">—</strong></div>
+          <div class="stat-line"><span>Интерфейс / IP</span><strong id="lte-ip">—</strong></div>
+        </div>
+        <div class="form-group mt-8">
+          <label for="lte-apn">Точка доступа (APN)</label>
+          <input type="text" id="lte-apn" placeholder="internet.mts.ru / internet">
+        </div>
+        <button class="btn-save" onclick="saveLte()">Сохранить APN и переподключить</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script src="/app.js"></script>
+</body>
+</html>

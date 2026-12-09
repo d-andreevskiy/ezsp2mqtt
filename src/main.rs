@@ -61,7 +61,20 @@ fn main() {
     ezsp.init_or_form_network();
     thread::sleep(Duration::from_millis(800));
     ezsp.sync_devices_from_ncp();
+    // Ставим в очередь автоопрос эндпоинтов (Active_EP_req 0x0005) для всех известных устройств
+    let known_nodes: Vec<u16> = ezsp.eui_by_node.keys().copied().collect();
+    for nwk in known_nodes {
+        ezsp.pending_zdo.push(devices::DiscoveryTask::ActiveEp(nwk));
+    }
+
     devices::print_mesh_topology();
+    devices::publish_bridge_state(&ezsp);
+    let nodes: Vec<u16> = ezsp.eui_by_node.keys().copied().collect();
+    for nwk in nodes {
+        let ep = ezsp.device_ep(nwk);
+        ezsp.send_zcl_unicast(nwk, ep, 0x0006, &[0x00, 0x01, 0x00, 0x00]);
+        ezsp.send_zcl_unicast(nwk, ep, 0x0008, &[0x00, 0x02, 0x00, 0x00]);
+    }
 
     if let Some(resp) = ezsp.send_ezsp(0x0028, &[]) {
         if resp.len() >= 14 {

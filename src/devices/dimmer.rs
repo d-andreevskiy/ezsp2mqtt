@@ -17,7 +17,12 @@ fn extract_json_num(payload: &str, key: &str) -> Option<u64> {
     digits.parse::<u64>().ok()
 }
 
-pub fn handle_mqtt_command(host: &mut EzspHost, node_id: u16, default_ep: u8, payload: &str) -> bool {
+pub fn handle_mqtt_command(
+    host: &mut EzspHost,
+    node_id: u16,
+    default_ep: u8,
+    payload: &str,
+) -> bool {
     let trimmed = payload.trim();
     let mut handled = false;
 
@@ -38,6 +43,8 @@ pub fn handle_mqtt_command(host: &mut EzspHost, node_id: u16, default_ep: u8, pa
                 c
             );
             host.send_zcl_unicast(node_id, default_ep, 0x0006, &[0x01, seq, c]);
+            let seq_r = next_zcl_seq();
+            host.send_zcl_unicast(node_id, default_ep, 0x0006, &[0x00, seq_r, 0x00, 0x00]);
             return true;
         }
         return false;
@@ -48,22 +55,30 @@ pub fn handle_mqtt_command(host: &mut EzspHost, node_id: u16, default_ep: u8, pa
         .map(|v| v as u8)
         .unwrap_or(default_ep);
 
-        // Цветовая температура (Cluster 0x0300, Cmd 0x0A = MoveToColorTemperature)
-        if let Some(ct) = extract_json_num(trimmed, "color_temp") {
-            let mired = (ct as u16).clamp(153, 500);
-            let tr_ds: u16 = extract_json_num(trimmed, "transition")
-                .map(|v| v as u16)
-                .unwrap_or(3);
-            let seq = next_zcl_seq();
-    
-            let mut zcl = vec![0x01, seq, 0x0A];
-            zcl.extend_from_slice(&mired.to_le_bytes());
-            zcl.extend_from_slice(&tr_ds.to_le_bytes());
-    
-            log_ts!("[DIMMER 0x{:04X}] EP={} -> ColorTemp={} mired", node_id, ep, mired);
-            host.send_zcl_unicast(node_id, ep, 0x0300, &zcl);
-            handled = true;
-        }  
+    // Цветовая температура (Cluster 0x0300, Cmd 0x0A = MoveToColorTemperature)
+    if let Some(ct) = extract_json_num(trimmed, "color_temp") {
+        let mired = (ct as u16).clamp(153, 500);
+        let tr_ds: u16 = extract_json_num(trimmed, "transition")
+            .map(|v| v as u16)
+            .unwrap_or(3);
+        let seq = next_zcl_seq();
+
+        let mut zcl = vec![0x01, seq, 0x0A];
+        zcl.extend_from_slice(&mired.to_le_bytes());
+        zcl.extend_from_slice(&tr_ds.to_le_bytes());
+
+        log_ts!(
+            "[DIMMER 0x{:04X}] EP={} -> ColorTemp={} mired",
+            node_id,
+            ep,
+            mired
+        );
+        host.send_zcl_unicast(node_id, ep, 0x0300, &zcl);
+        let seq_r = next_zcl_seq();
+        host.send_zcl_unicast(node_id, ep, 0x0008, &[0x00, seq_r, 0x00, 0x00]);
+
+        handled = true;
+    }
 
     // Регулировка яркости (Cluster 0x0008, Cmd 0x04 = MoveToLevelWithOnOff)
     if let Some(bri) = extract_json_num(trimmed, "brightness") {
@@ -109,6 +124,8 @@ pub fn handle_mqtt_command(host: &mut EzspHost, node_id: u16, default_ep: u8, pa
                 let seq = next_zcl_seq();
                 log_ts!("[DIMMER 0x{:04X}] EP={} -> OnOff={}", node_id, ep, val_str);
                 host.send_zcl_unicast(node_id, ep, 0x0006, &[0x01, seq, c]);
+                let seq_r = next_zcl_seq();
+                host.send_zcl_unicast(node_id, ep, 0x0006, &[0x00, seq_r, 0x00, 0x00]);
                 handled = true;
             }
         }
@@ -151,7 +168,12 @@ pub fn handle_dimmer_cluster(ctx: &crate::devices::ZclPacketCtx<'_>) {
                 pos += 1;
                 let state_str = if on { "ON" } else { "OFF" };
                 let json = format!(r#"{{"endpoint":{},"state":"{}"}}"#, ctx.src_ep, state_str);
-                log_ts!("[DIMMER 0x{:04X}] EP={} Report -> {}", ctx.sender, ctx.src_ep, json);
+                log_ts!(
+                    "[DIMMER 0x{:04X}] EP={} Report -> {}",
+                    ctx.sender,
+                    ctx.src_ep,
+                    json
+                );
                 let _ = ctx.mqtt_tx.send((ctx.dev_topic_prefix.to_string(), json));
             }
             // Cluster 0x0008, Attr 0x0000 (CurrentLevel, Uint8 = 0x20)
@@ -163,7 +185,12 @@ pub fn handle_dimmer_cluster(ctx: &crate::devices::ZclPacketCtx<'_>) {
                     r#"{{"endpoint":{},"brightness":{},"brightness_pct":{}}}"#,
                     ctx.src_ep, level, pct
                 );
-                log_ts!("[DIMMER 0x{:04X}] EP={} Report -> {}", ctx.sender, ctx.src_ep, json);
+                log_ts!(
+                    "[DIMMER 0x{:04X}] EP={} Report -> {}",
+                    ctx.sender,
+                    ctx.src_ep,
+                    json
+                );
                 let _ = ctx.mqtt_tx.send((ctx.dev_topic_prefix.to_string(), json));
             }
             _ => break,
