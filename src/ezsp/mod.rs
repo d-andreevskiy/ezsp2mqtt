@@ -44,6 +44,16 @@ pub fn parse_ezsp_v8_frame(payload: &[u8]) -> Option<(u16, &[u8])> {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct PendingBind {
+    pub src_mac: [u8; 8],
+    pub src_ep: u8,
+    pub cluster_id: u16,
+    pub dst_mac: [u8; 8],
+    pub dst_ep: u8,
+    pub bind: bool,
+}
+
 pub struct EzspHost {
     port: Box<dyn serialport::SerialPort>,
     frm_num: u8,
@@ -51,6 +61,7 @@ pub struct EzspHost {
     ezsp_seq: u8,
     pub coord_eui64: [u8; 8],
     pub pending_zdo: Vec<DiscoveryTask>,
+    pub pending_binds: Vec<PendingBind>,
     pub nodes_by_eui: HashMap<[u8; 8], u16>,
     pub eui_by_node: HashMap<u16, [u8; 8]>,
     pub eps_by_node: HashMap<u16, Vec<u8>>,
@@ -80,6 +91,7 @@ impl EzspHost {
             ezsp_seq: 0,
             coord_eui64: [0u8; 8],
             pending_zdo: Vec::new(),
+            pending_binds: Vec::new(),
             nodes_by_eui: HashMap::new(),
             eui_by_node: HashMap::new(),
             eps_by_node: HashMap::new(),
@@ -225,6 +237,9 @@ impl EzspHost {
                 );
                 self.open_permit_join(secs);
             }
+            MqttCommand::Bind(task) => {
+                self.queue_or_send_bind(task);
+            }
             MqttCommand::DeviceSet { target, payload } => {
                 let clean = target
                     .trim()
@@ -245,8 +260,11 @@ impl EzspHost {
                 if let Some(node_id) = node_id_opt {
                     let ep = self.device_ep(node_id);
                     let upper = payload.to_uppercase();
-                    let handled = crate::devices::smart_plug::handle_mqtt_command(self, node_id, &upper)
-                        || crate::devices::dimmer::handle_mqtt_command(self, node_id, ep, &payload);
+                    let handled =
+                        crate::devices::smart_plug::handle_mqtt_command(self, node_id, &upper)
+                            || crate::devices::dimmer::handle_mqtt_command(
+                                self, node_id, ep, &payload,
+                            );
 
                     if !handled {
                         log_ts!(
@@ -277,4 +295,101 @@ impl EzspHost {
         }
     }
 
+    /// Прямая привязка (bind = true -> 0x0021) или отвязка (bind = false -> 0x0022) между двумя устройствами
+    pub fn bind_devices(
+        &mut self,
+        src_mac: [u8; 8],
+        src_ep: u8,
+        cluster_id: u16,
+        dst_mac: [u8; 8],
+        dst_ep: u8,
+        bind: bool,
+    ) -> bool {
+        let Some(&src_nwk) = self.nodes_by_eui.get(&src_mac) else {
+            return false;
+        };
+
+        let mut payload = Vec::with_capacity(22);
+        payload.push(0x05); // ZDO sequence
+        payload.extend_from_slice(&src_mac);
+        payload.push(src_ep);
+        payload.extend_from_slice(&cluster_id.to_le_bytes());
+        payload.push(0x03); // DstAddrMode = 0x03 (64-bit IEEE address)
+        payload.extend_from_slice(&dst_mac);
+        payload.push(dst_ep);
+
+        let zdo_cmd = if bind { 0x0021 } else { 0x0022 };
+        log_ts!(
+            "[ZDO {}] 0x{:04X} (EP={}) [Cluster 0x{:04X}] -> MAC {} (EP={})",
+            if bind { "BIND" } else { "UNBIND" },
+            src_nwk,
+            src_ep,
+            cluster_id,
+            crate::utils::format_eui64_hex(&dst_mac),
+            dst_ep
+        );
+        self.send_zdo_request(src_nwk, zdo_cmd, &payload);
+        true
+    }
+
+    pub fn queue_or_send_bind(&mut self, task: PendingBind) -> bool {
+        let Some(&src_nwk) = self.nodes_by_eui.get(&task.src_mac) else {
+            return false;
+        };
+
+        // Удаляем дубликаты для той же связки
+        self.pending_binds.retain(|t| {
+            !(t.src_mac == task.src_mac
+                && t.src_ep == task.src_ep
+                && t.cluster_id == task.cluster_id
+                && t.dst_mac == task.dst_mac
+                && t.dst_ep == task.dst_ep)
+        });
+
+        // Сразу пробуем отправить (для 220В-устройств сработает мгновенно)
+        self.bind_devices(
+            task.src_mac,
+            task.src_ep,
+            task.cluster_id,
+            task.dst_mac,
+            task.dst_ep,
+            task.bind,
+        );
+
+        // Кладём в очередь ожидания: если устройство спит, повторим при его пробуждении
+        log_ts!(
+            "[BIND QUEUE] Задача для 0x{:04X} поставлена в очередь (нажмите кнопку на устройстве)",
+            src_nwk
+        );
+        self.pending_binds.push(task);
+        true
+    }
+
+    /// Вызывается при приходе любого пакета от node_id — пока устройство не уснуло (окно ~2с)
+    pub fn flush_pending_binds_for_node(&mut self, node_id: u16) {
+        let Some(&mac) = self.eui_by_node.get(&node_id) else {
+            return;
+        };
+        let tasks: Vec<PendingBind> = self
+            .pending_binds
+            .iter()
+            .filter(|t| t.src_mac == mac)
+            .cloned()
+            .collect();
+
+        for t in tasks {
+            log_ts!(
+                "[BIND WAKEUP] Устройство 0x{:04X} проснулось -> отправляем отложенный Bind/Unbind!",
+                node_id
+            );
+            self.bind_devices(
+                t.src_mac,
+                t.src_ep,
+                t.cluster_id,
+                t.dst_mac,
+                t.dst_ep,
+                t.bind,
+            );
+        }
+    }
 }

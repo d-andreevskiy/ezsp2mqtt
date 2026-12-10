@@ -54,6 +54,8 @@ pub enum DiscoveryTask {
     ZclDefaultResp(u16, u8, u16, u8, u8),
     MatchDescReply(u16, u8),
     SetEndpoints(u16, Vec<u8>),
+    WakeupBind(u16),
+    ClearPendingBind(u16),
 }
 
 pub struct ZclPacketCtx<'a> {
@@ -267,7 +269,6 @@ pub fn execute_discovery_task(host: &mut EzspHost, task: DiscoveryTask) {
             }
             publish_bridge_state(host);
         }
-
         DiscoveryTask::ActiveEp(node_id) => {
             let seq = next_zcl_seq();
             let mut payload = vec![seq];
@@ -278,6 +279,18 @@ pub fn execute_discovery_task(host: &mut EzspHost, task: DiscoveryTask) {
             );
             host.send_zdo_request(node_id, 0x0005, &payload);
             thread::sleep(Duration::from_millis(40));
+        }
+        DiscoveryTask::ClearPendingBind(node_id) => {
+            if let Some(&mac) = host.eui_by_node.get(&node_id) {
+                host.pending_binds.retain(|t| t.src_mac != mac);
+                log_ts!(
+                    "[BIND QUEUE] Привязка для 0x{:04X} подтверждена, удалена из очереди",
+                    node_id
+                );
+            }
+        }
+        DiscoveryTask::WakeupBind(node_id) => {
+            host.flush_pending_binds_for_node(node_id);
         }
         DiscoveryTask::SimpleDesc(node_id, ep) => {
             let seq = next_zcl_seq();
@@ -455,6 +468,21 @@ pub fn parse_zdo_and_discovery(
                 for &ep in &eps {
                     pending_zdo.push(DiscoveryTask::SimpleDesc(nwk, ep));
                 }
+            }
+        }
+
+        0x8021 | 0x8022 if zcl_data.len() >= 2 => {
+            let status = b(zcl_data, 1);
+            log_ts!(
+                "[ZDO 0x{:04X}] от 0x{:04X} -> status=0x{:02X} ({})",
+                cluster_id,
+                sender,
+                status,
+                if status == 0x00 { "OK" } else { "ERR" }
+            );
+            if status == 0x00 {
+                // Сигнализируем, что очередь для sender можно очистить
+                pending_zdo.push(DiscoveryTask::ClearPendingBind(sender));
             }
         }
 

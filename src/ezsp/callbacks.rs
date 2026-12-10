@@ -138,6 +138,12 @@ pub fn handle_async_callback(
                         mqtt_tx,
                     };
                     devices::dispatch_incoming_zcl(ctx);
+                    if !pending_zdo
+                        .iter()
+                        .any(|t| matches!(t, DiscoveryTask::WakeupBind(n) if *n == sender))
+                    {
+                        pending_zdo.push(DiscoveryTask::WakeupBind(sender));
+                    }
                 }
             }
         }
@@ -159,7 +165,12 @@ pub fn handle_async_callback(
                 );
                 if status == 0x34 {
                     let _ = std::process::Command::new("mosquitto_pub")
-                        .args(["-t", "zigbee/bridge/event", "-m", r#"{"type":"device_joined"}"#])
+                        .args([
+                            "-t",
+                            "zigbee/bridge/event",
+                            "-m",
+                            r#"{"type":"device_joined"}"#,
+                        ])
                         .spawn();
                 }
             }
@@ -167,4 +178,3 @@ pub fn handle_async_callback(
         _ => {}
     }
 }
-    

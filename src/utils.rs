@@ -59,3 +59,12 @@ pub fn pulse_led(led: &str) {
     thread::sleep(Duration::from_millis(30));
     let _ = fs::write(&path, "0");
 }
+
+pub fn parse_eui64_hex(s: &str) -> Option<[u8; 8]> {
+    let hex = s.trim().trim_start_matches("0x").trim_start_matches("0X");
+    if hex.len() != 16 {
+        return None;
+    }
+    let val = u64::from_str_radix(hex, 16).ok()?;
+    Some(val.to_le_bytes())
+}

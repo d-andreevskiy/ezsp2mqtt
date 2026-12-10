@@ -9,9 +9,14 @@ use std::thread;
 use std::time::Duration;
 use tiny_http::{Header, Method, Response, Server};
 
-const HTML_INDEX: &str = include_str!("../web/index.html");
+/*const HTML_INDEX: &str = include_str!("../web/index.html");
 const CSS_STYLE: &str = include_str!("../web/style.css");
-const JS_APP: &str = include_str!("../web/app.js");
+const JS_APP: &str = include_str!("../web/app.js");*/
+
+const HTML_INDEX: &str = include_str!("../web-svelte/dist/index.html");
+const CSS_STYLE: &str = include_str!("../web-svelte/dist/style.css");
+const JS_APP: &str = include_str!("../web-svelte/dist/app.js");
+
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct ChannelState {
@@ -110,6 +115,16 @@ struct NetReq {
     gw: Option<String>,
     dns: Option<String>,
     apn: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct BindReq {
+    from: String,
+    from_ep: u8,
+    to: String,
+    to_ep: u8,
+    cluster: u16,
+    bind: bool,
 }
 
 fn read_eth_status() -> EthStatus {
@@ -471,6 +486,22 @@ fn main() {
                     make_resp(r#"{"error":"bad json"}"#.into(), "application/json", 400)
                 }
             }
+            (Method::Post, "/api/zigbee/bind") => {
+                let mut body = String::new();
+                let _ = req.as_reader().read_to_string(&mut body);
+                if let Ok(b) = serde_json::from_str::<BindReq>(&body) {
+                    let topic = if b.bind { "zigbee/bridge/bind" } else { "zigbee/bridge/unbind" };
+                    let msg = format!(
+                        r#"{{"from":"{}","from_ep":{},"to":"{}","to_ep":{},"cluster":{}}}"#,
+                        b.from, b.from_ep, b.to, b.to_ep, b.cluster
+                    );
+                    let _ = mqtt_client.publish(topic, QoS::AtMostOnce, false, msg);
+                    make_resp(r#"{"status":"queued"}"#.into(), "application/json", 200)
+                } else {
+                    make_resp(r#"{"error":"bad json"}"#.into(), "application/json", 400)
+                }
+            }
+
             _ => make_resp("Not Found".into(), "text/plain", 404),
         };
         let _ = req.respond(resp);
