@@ -14,3 +14,6 @@
 *.log
 *.tmp
 *.bak
+
+target/
+web-svelte/node_modules/

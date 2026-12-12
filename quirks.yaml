@@ -1,0 +1,35 @@
+# Справочник моделей Zigbee-устройств для RK3328 Gateway
+# Поля:
+#   vendor    - (опционально) строка производителя из кластера 0x0000
+#   model     - строка модели (или её начало) из кластера 0x0000
+#   type      - тип карточки в UI: dimmer | light | plug | sensor
+#   name      - понятное название устройства
+#   endpoints - (опционально) принудительный список каналов
+
+- vendor: ESPRESSIF
+  model: esp32c6-dimmer
+  type: dimmer
+  name: 3-кан. диммер ESP32-C6
+  endpoints: [1, 2, 3]
+
+- vendor: LUMI
+  model: lumi.light.aqcn02
+  type: dimmer
+  name: Умная лампа Aqara
+
+- vendor: GS
+  model: BDHM8E27W70-I1
+  type: dimmer
+  name: Светодиодная лампа GS
+
+- model: TS0202
+  type: sensor
+  name: Датчик движения PIR
+
+- model: TS0205
+  type: sensor
+  name: Датчик дыма Tuya
+
+- model: TS011F
+  type: plug
+  name: Умная розетка

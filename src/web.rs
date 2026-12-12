@@ -17,7 +17,6 @@ const HTML_INDEX: &str = include_str!("../web-svelte/dist/index.html");
 const CSS_STYLE: &str = include_str!("../web-svelte/dist/style.css");
 const JS_APP: &str = include_str!("../web-svelte/dist/app.js");
 
-
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct ChannelState {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -86,6 +85,7 @@ struct GatewayState {
     devices: Vec<DeviceInfo>,
     links: Vec<MeshLinkInfo>,
     network: NetworkStatus,
+    bindings: Value,
 }
 
 struct SharedState {
@@ -93,6 +93,7 @@ struct SharedState {
     devices: HashMap<String, DeviceInfo>,
     links: Vec<MeshLinkInfo>,
     apn: String,
+    bindings: Value,
 }
 
 #[derive(Deserialize)]
@@ -125,6 +126,11 @@ struct BindReq {
     to_ep: u8,
     cluster: u16,
     bind: bool,
+}
+
+#[derive(Deserialize)]
+struct InterviewReq {
+    nwk: String, // приходит в формате "0x56DB"
 }
 
 fn read_eth_status() -> EthStatus {
@@ -236,6 +242,7 @@ fn main() {
         devices: HashMap::new(),
         links: Vec::new(),
         apn: "internet".into(),
+        bindings: serde_json::json!({"nwk": "", "total": 0, "items": []}),
     }));
 
     // Таймер обратного отсчёта Permit Join в UI
@@ -281,6 +288,9 @@ fn main() {
                         st.devices
                             .entry(key)
                             .and_modify(|existing| {
+                                existing.vendor = dev.vendor.clone();
+                                existing.model = dev.model.clone();
+                                existing.dev_type = dev.dev_type.clone();
                                 existing.nwk = dev.nwk.clone();
                                 existing.lqi = dev.lqi;
                                 existing.ep = dev.ep;
@@ -302,6 +312,13 @@ fn main() {
             if p.topic == "zigbee/bridge/map" {
                 if let Ok(links) = serde_json::from_str::<Vec<MeshLinkInfo>>(&payload) {
                     st.links = links;
+                }
+                continue;
+            }
+
+            if p.topic == "zigbee/bridge/bindings" {
+                if let Ok(v) = serde_json::from_str::<Value>(&payload) {
+                    st.bindings = v;
                 }
                 continue;
             }
@@ -399,6 +416,7 @@ fn main() {
                         eth: read_eth_status(),
                         lte: read_lte_status(&st.apn),
                     },
+                    bindings: st.bindings.clone(),
                 };
                 make_resp(
                     serde_json::to_string(&full).unwrap_or_else(|_| "{}".into()),
@@ -490,13 +508,47 @@ fn main() {
                 let mut body = String::new();
                 let _ = req.as_reader().read_to_string(&mut body);
                 if let Ok(b) = serde_json::from_str::<BindReq>(&body) {
-                    let topic = if b.bind { "zigbee/bridge/bind" } else { "zigbee/bridge/unbind" };
+                    let topic = if b.bind {
+                        "zigbee/bridge/bind"
+                    } else {
+                        "zigbee/bridge/unbind"
+                    };
                     let msg = format!(
                         r#"{{"from":"{}","from_ep":{},"to":"{}","to_ep":{},"cluster":{}}}"#,
                         b.from, b.from_ep, b.to, b.to_ep, b.cluster
                     );
                     let _ = mqtt_client.publish(topic, QoS::AtMostOnce, false, msg);
                     make_resp(r#"{"status":"queued"}"#.into(), "application/json", 200)
+                } else {
+                    make_resp(r#"{"error":"bad json"}"#.into(), "application/json", 400)
+                }
+            }
+            (Method::Post, "/api/zigbee/interview") => {
+                let mut body = String::new();
+                let _ = req.as_reader().read_to_string(&mut body);
+                if let Ok(req_data) = serde_json::from_str::<InterviewReq>(&body) {
+                    let _ = mqtt_client.publish(
+                        "zigbee/bridge/interview",
+                        QoS::AtMostOnce,
+                        false,
+                        req_data.nwk,
+                    );
+                    make_resp(r#"{"status":"ok"}"#.into(), "application/json", 200)
+                } else {
+                    make_resp(r#"{"error":"bad json"}"#.into(), "application/json", 400)
+                }
+            }
+            (Method::Post, "/api/zigbee/read_bindings") => {
+                let mut body = String::new();
+                let _ = req.as_reader().read_to_string(&mut body);
+                if let Ok(req_data) = serde_json::from_str::<InterviewReq>(&body) {
+                    let _ = mqtt_client.publish(
+                        "zigbee/bridge/read_bindings",
+                        QoS::AtMostOnce,
+                        false,
+                        req_data.nwk,
+                    );
+                    make_resp(r#"{"status":"ok"}"#.into(), "application/json", 200)
                 } else {
                     make_resp(r#"{"error":"bad json"}"#.into(), "application/json", 400)
                 }

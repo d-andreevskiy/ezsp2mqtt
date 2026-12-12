@@ -97,6 +97,8 @@ pub fn handle_basic_cluster(ctx: &ZclPacketCtx<'_>) {
             if vendor.is_empty() { "?" } else { &vendor },
             if model.is_empty() { "?" } else { &model }
         );
+        let mac_hex = ctx.dev_topic_prefix.trim_start_matches("zigbee/");
+        crate::quirks::register_device_identity(mac_hex, &vendor, &model);
     }
 }
 

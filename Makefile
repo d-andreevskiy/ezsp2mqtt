@@ -5,7 +5,7 @@ TARGET   ?= aarch64-unknown-linux-gnu
 TOOLCHAIN_DIR ?= /home/dima/novicare/rk3328/buildroot/output/rockchip_rk3328/host/bin
 LINKER   ?= $(TOOLCHAIN_DIR)/aarch64-buildroot-linux-gnu-gcc
 
-GATEWAY_IP   ?= 10.0.0.1
+GATEWAY_IP   ?= 192.168.1.121
 GATEWAY_USER ?= root
 GATEWAY_DIR  ?= /root
 
@@ -15,14 +15,14 @@ export RUSTFLAGS = -C link-self-contained=no
 RELEASE_DIR := target/$(TARGET)/release
 BIN_PATH    := $(RELEASE_DIR)/$(APP_NAME)
 BTN_PATH    := $(RELEASE_DIR)/$(BTN_NAME)
-BTN_PATH    := $(RELEASE_DIR)/$(WWW_NAME)
+WWW_PATH    := $(RELEASE_DIR)/$(WWW_NAME)
 
-.PHONY: all build check clean deploy run
+.PHONY: all build check clean distclean deploy run web-build
 
 all: build
 
 web-build:
-	cd web-svelte && npm run build
+	$(MAKE) -C web-svelte build
 
 build: web-build
 	cargo build --release --target $(TARGET) --bins
@@ -31,10 +31,14 @@ check:
 	cargo check --target $(TARGET) --bins
 
 deploy: build
-	scp $(BIN_PATH) $(BTN_PATH) $(GATEWAY_USER)@$(GATEWAY_IP):$(GATEWAY_DIR)/
+	scp $(BIN_PATH) $(BTN_PATH) $(WWW_PATH) $(GATEWAY_USER)@$(GATEWAY_IP):$(GATEWAY_DIR)/
 
 run: deploy
-	ssh $(GATEWAY_USER)@$(GATEWAY_IP) "chmod +x $(GATEWAY_DIR)/$(APP_NAME) $(GATEWAY_DIR)/$(BTN_NAME) && $(GATEWAY_DIR)/$(APP_NAME)"
+	ssh $(GATEWAY_USER)@$(GATEWAY_IP) "chmod +x $(GATEWAY_DIR)/$(APP_NAME) $(GATEWAY_DIR)/$(BTN_NAME) $(GATEWAY_DIR)/$(WWW_NAME) && $(GATEWAY_DIR)/$(APP_NAME)"
 
 clean:
 	cargo clean
+	$(MAKE) -C web-svelte clean
+
+distclean: clean
+	$(MAKE) -C web-svelte distclean

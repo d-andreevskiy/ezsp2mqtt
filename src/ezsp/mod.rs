@@ -52,6 +52,7 @@ pub struct PendingBind {
     pub dst_mac: [u8; 8],
     pub dst_ep: u8,
     pub bind: bool,
+    pub last_sent: Option<std::time::Instant>,
 }
 
 pub struct EzspHost {
@@ -277,6 +278,20 @@ impl EzspHost {
                     log_ts!("[MQTT CMD] Неизвестный адрес устройства: {}", target);
                 }
             }
+            MqttCommand::Interview(nwk) => {
+                log_ts!(
+                    "[INTERVIEW] Принудительный опрос устройства 0x{:04X}...",
+                    nwk
+                );
+                let ep = self.device_ep(nwk);
+                self.send_zcl_unicast(nwk, ep, 0x0000, &[0x00, 0x03, 0x04, 0x00, 0x05, 0x00]);
+                self.pending_zdo
+                    .push(crate::devices::DiscoveryTask::ActiveEp(nwk));
+            }
+            MqttCommand::ReadBindings(nwk) => {
+                log_ts!("MqttCommand::ReadBindings #{{&nvk}}");
+                self.read_bind_table(nwk, 0);
+            }
         }
     }
 
@@ -332,11 +347,7 @@ impl EzspHost {
         true
     }
 
-    pub fn queue_or_send_bind(&mut self, task: PendingBind) -> bool {
-        let Some(&src_nwk) = self.nodes_by_eui.get(&task.src_mac) else {
-            return false;
-        };
-
+    pub fn queue_or_send_bind(&mut self, mut task: PendingBind) -> bool {
         // Удаляем дубликаты для той же связки
         self.pending_binds.retain(|t| {
             !(t.src_mac == task.src_mac
@@ -346,21 +357,28 @@ impl EzspHost {
                 && t.dst_ep == task.dst_ep)
         });
 
-        // Сразу пробуем отправить (для 220В-устройств сработает мгновенно)
-        self.bind_devices(
-            task.src_mac,
-            task.src_ep,
-            task.cluster_id,
-            task.dst_mac,
-            task.dst_ep,
-            task.bind,
-        );
+        // Если устройство уже есть в оперативной таблице — сразу пробуем отправить
+        if let Some(&src_nwk) = self.nodes_by_eui.get(&task.src_mac) {
+            task.last_sent = Some(std::time::Instant::now());
+            self.bind_devices(
+                task.src_mac,
+                task.src_ep,
+                task.cluster_id,
+                task.dst_mac,
+                task.dst_ep,
+                task.bind,
+            );
+            log_ts!(
+                "[BIND QUEUE] Задача для 0x{:04X} поставлена в очередь (нажмите кнопку на устройстве)",
+                src_nwk
+            );
+        } else {
+            log_ts!(
+                "[BIND QUEUE] Задача для {} поставлена в очередь ожидания пробуждения",
+                crate::utils::format_eui64_hex(&task.src_mac)
+            );
+        }
 
-        // Кладём в очередь ожидания: если устройство спит, повторим при его пробуждении
-        log_ts!(
-            "[BIND QUEUE] Задача для 0x{:04X} поставлена в очередь (нажмите кнопку на устройстве)",
-            src_nwk
-        );
         self.pending_binds.push(task);
         true
     }
@@ -370,18 +388,42 @@ impl EzspHost {
         let Some(&mac) = self.eui_by_node.get(&node_id) else {
             return;
         };
-        let tasks: Vec<PendingBind> = self
-            .pending_binds
-            .iter()
-            .filter(|t| t.src_mac == mac)
-            .cloned()
-            .collect();
+        let now = std::time::Instant::now();
+        let mut to_send = Vec::new();
 
-        for t in tasks {
+        for t in &mut self.pending_binds {
+            if t.src_mac == mac {
+                let recently_sent = t
+                    .last_sent
+                    .map(|ts| now.duration_since(ts) < std::time::Duration::from_secs(3))
+                    .unwrap_or(false);
+                if !recently_sent {
+                    t.last_sent = Some(now);
+                    to_send.push(t.clone());
+                }
+            }
+        }
+
+        for t in to_send {
+            self.send_zcl_unicast(
+                node_id,
+                t.src_ep,
+                0x0006,
+                &[0x00, 0x07, 0x02, 0x04, 0x80, 0x30, 0x00],
+            );
+
             log_ts!(
                 "[BIND WAKEUP] Устройство 0x{:04X} проснулось -> отправляем отложенный Bind/Unbind!",
                 node_id
             );
+            // Переключаем кнопки Tuya/HOBEIAN в режим прямого управления (Attr 0x8004 = 0x00, Enum8 = 0x30)
+            self.send_zcl_unicast(
+                node_id,
+                t.src_ep,
+                0x0006,
+                &[0x00, 0x07, 0x02, 0x04, 0x80, 0x30, 0x00],
+            );
+
             self.bind_devices(
                 t.src_mac,
                 t.src_ep,
@@ -391,5 +433,14 @@ impl EzspHost {
                 t.bind,
             );
         }
+    }
+
+    pub fn read_bind_table(&mut self, nwk: u16, start_idx: u8) {
+        log_ts!(
+            "[ZDO BIND READ] Читаем таблицу привязок у 0x{:04X} (index={})...",
+            nwk,
+            start_idx
+        );
+        self.send_zdo_request(nwk, 0x0033, &[0x01, start_idx]);
     }
 }

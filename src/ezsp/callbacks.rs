@@ -113,6 +113,7 @@ pub fn handle_async_callback(
                         pending_zdo,
                         nodes_by_eui,
                         eui_by_node,
+                        mqtt_tx,
                     );
                 } else {
                     if is_ash_debug() {

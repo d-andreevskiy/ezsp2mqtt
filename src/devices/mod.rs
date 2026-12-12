@@ -41,6 +41,7 @@ pub fn next_zcl_seq() -> u8 {
 pub enum DiscoveryTask {
     ActiveEp(u16),
     SimpleDesc(u16, u8),
+    RefreshBridge,
     EnrollDevice {
         node_id: u16,
         ep: u8,
@@ -48,6 +49,7 @@ pub enum DiscoveryTask {
         has_battery: bool,
         has_ias: bool,
         has_onoff: bool,
+        has_level: bool,
     },
     ZoneEnrollReply(u16, u8, u8),
     TimeReply(u16, u8, u8),
@@ -178,30 +180,41 @@ pub fn publish_bridge_state(host: &EzspHost) {
         .collect();
     let map_json = format!("[{}]", map_items.join(","));
 
-    // 2. Формируем JSON-список всех устройств для zigbee/bridge/devices
+    // 2. Объединяем устройства из NVRAM/таблиц и из графа Mesh-связей
+    let mut all_devs = host.nodes_by_eui.clone();
+    for l in &links {
+        if l.to != 0x0000 && l.to != 0xFFFF && l.to_mac != [0u8; 8] {
+            all_devs.entry(l.to_mac).or_insert(l.to);
+        }
+    }
+
+    // 3. Формируем JSON-список всех устройств с учётом справочника quirks.yaml
     let mut dev_items = Vec::new();
-    for (&mac, &nwk) in &host.nodes_by_eui {
+    for (mac, nwk) in all_devs {
         if nwk == 0xFFFF || nwk == 0x0000 {
             continue;
         }
         let mac_hex = crate::utils::format_eui64_hex(&mac);
-        // let ep = host.device_ep(nwk);
-
         let link_info = links.iter().find(|l| l.to == nwk);
         let lqi = link_info.map(|l| l.lqi).unwrap_or(255);
         let is_sensor = link_info.map(|l| l.dev_type == 2).unwrap_or(false);
-        let dev_type = if is_sensor { "sensor" } else { "dimmer" };
-        let eps = host
-            .eps_by_node
-            .get(&nwk)
-            .cloned()
-            .unwrap_or_else(|| vec![host.device_ep(nwk)]);
+
+        let (vendor, model_name, dev_type, forced_eps) =
+            crate::quirks::resolve_device(&mac_hex, is_sensor);
+
+        let eps = forced_eps.unwrap_or_else(|| {
+            host.eps_by_node
+                .get(&nwk)
+                .cloned()
+                .unwrap_or_else(|| vec![host.device_ep(nwk)])
+        });
 
         dev_items.push(format!(
-            r#"{{"mac":"{}","nwk":"0x{:04X}","vendor":"Zigbee","model":"{}","type":"{}","lqi":{},"ep":{},"endpoints":{:?}}}"#,
+            r#"{{"mac":"{}","nwk":"0x{:04X}","vendor":"{}","model":"{}","type":"{}","lqi":{},"ep":{},"endpoints":{:?}}}"#,
             mac_hex,
             nwk,
-            if is_sensor { "Датчик движения" } else { "Светильник / Диммер" },
+            vendor,
+            model_name,
             dev_type,
             lqi,
             eps.first().copied().unwrap_or(1),
@@ -210,7 +223,6 @@ pub fn publish_bridge_state(host: &EzspHost) {
     }
     let devs_json = format!("[{}]", dev_items.join(","));
 
-    // Публикуем через mqtt_tx (или с retain в главном цикле MQTT)
     let _ = host
         .mqtt_tx
         .send(("zigbee/bridge/devices".to_string(), devs_json));
@@ -225,7 +237,16 @@ pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
     let src_ep = ctx.src_ep;
 
     match ctx.cluster_id {
-        0x0000 => common::handle_basic_cluster(&ctx),
+        0x0000 => {
+            common::handle_basic_cluster(&ctx);
+            if !ctx
+                .pending_zdo
+                .iter()
+                .any(|t| matches!(t, DiscoveryTask::RefreshBridge))
+            {
+                ctx.pending_zdo.push(DiscoveryTask::RefreshBridge);
+            }
+        }
         0x0001 => {
             let cmd = ctx.zcl_data.get(2).copied().unwrap_or(0);
             if cmd == 0x0A && !motion_sensor::is_sensor_active(sender) {
@@ -237,6 +258,7 @@ pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
                     has_battery: false,
                     has_ias: true,
                     has_onoff: true,
+                    has_level: false,
                 });
             }
         }
@@ -261,12 +283,45 @@ pub fn execute_discovery_task(host: &mut EzspHost, task: DiscoveryTask) {
             has_battery,
             has_ias,
             has_onoff,
+            has_level,
         } => {
             host.add_device_ep(node_id, ep);
+
+            if let Some(&mac) = host.eui_by_node.get(&node_id) {
+                let mac_hex = crate::utils::format_eui64_hex(&mac);
+                let detected = if has_ias {
+                    Some("sensor")
+                } else if has_level {
+                    Some("dimmer")
+                } else if has_onoff {
+                    Some("light")
+                } else {
+                    None
+                };
+                if let Some(t) = detected {
+                    let eps = host
+                        .eps_by_node
+                        .get(&node_id)
+                        .cloned()
+                        .unwrap_or_else(|| vec![ep]);
+                    crate::quirks::register_device_clusters(&mac_hex, t, &eps);
+                }
+            }
+
             common::enroll_base_device(host, node_id, ep, has_basic, has_battery, has_onoff);
             if has_ias {
                 motion_sensor::enroll_ias_zone(host, node_id, ep);
             }
+            if has_onoff {
+                host.send_zcl_unicast(node_id, ep, 0x0006, &[0x00, 0x01, 0x00, 0x00]);
+            }
+            if has_level {
+                host.send_zcl_unicast(node_id, ep, 0x0008, &[0x00, 0x02, 0x00, 0x00]);
+            }
+            publish_bridge_state(host);
+        }
+
+        DiscoveryTask::RefreshBridge => {
             publish_bridge_state(host);
         }
         DiscoveryTask::ActiveEp(node_id) => {
@@ -328,41 +383,11 @@ pub fn parse_zdo_and_discovery(
     pending_zdo: &mut Vec<DiscoveryTask>,
     nodes_by_eui: &mut HashMap<[u8; 8], u16>,
     eui_by_node: &mut HashMap<u16, [u8; 8]>,
+    mqtt_tx: &std::sync::mpsc::Sender<(String, String)>,
 ) {
     let b = |slice: &[u8], idx: usize| -> u8 { slice.get(idx).copied().unwrap_or(0) };
 
     match cluster_id {
-        0x0006 if zcl_data.len() >= 1 => {
-            let rx_seq = b(zcl_data, 0);
-            log_ts!(
-                "[ZDO] Получен Match_Desc_req (seq=0x{:02X}) от 0x{:04X} -> отвечаем EP=1",
-                rx_seq,
-                sender
-            );
-            pending_zdo.push(DiscoveryTask::MatchDescReply(sender, rx_seq));
-        }
-
-        0x0013 if zcl_data.len() >= 11 => {
-            let nwk = u16::from_le_bytes([b(zcl_data, 1), b(zcl_data, 2)]);
-            let mac = [
-                b(zcl_data, 3),
-                b(zcl_data, 4),
-                b(zcl_data, 5),
-                b(zcl_data, 6),
-                b(zcl_data, 7),
-                b(zcl_data, 8),
-                b(zcl_data, 9),
-                b(zcl_data, 10),
-            ];
-            nodes_by_eui.insert(mac, nwk);
-            eui_by_node.insert(nwk, mac);
-            log_ts!(
-                "[ANNOUNCE] Устройство 0x{:04X} (MAC {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}) в сети!",
-                nwk, b(zcl_data, 10), b(zcl_data, 9), b(zcl_data, 8), b(zcl_data, 7),
-                b(zcl_data, 6), b(zcl_data, 5), b(zcl_data, 4), b(zcl_data, 3)
-            );
-            pending_zdo.push(DiscoveryTask::ActiveEp(nwk));
-        }
         0x8000 if zcl_data.len() >= 12 => {
             let status = b(zcl_data, 1);
             if status == 0x00 {
@@ -386,11 +411,11 @@ pub fn parse_zdo_and_discovery(
                 );
             }
         }
-
         0x8004 if zcl_data.len() >= 12 => {
             let status = b(zcl_data, 1);
             let nwk = u16::from_le_bytes([b(zcl_data, 2), b(zcl_data, 3)]);
             let desc_len = b(zcl_data, 4) as usize;
+
             if status == 0x00 && desc_len >= 8 && zcl_data.len() >= 5 + desc_len {
                 let d = zcl_data.get(5..5 + desc_len).unwrap_or(&[]);
                 let ep = b(d, 0);
@@ -434,6 +459,7 @@ pub fn parse_zdo_and_discovery(
                 let has_battery = in_clusters.iter().any(|c| c == "0x0001");
                 let has_ias = in_clusters.iter().any(|c| c == "0x0500");
                 let has_onoff = in_clusters.iter().any(|c| c == "0x0006");
+                let has_level = in_clusters.iter().any(|c| c == "0x0008");
 
                 if has_basic || has_battery || has_ias || has_onoff {
                     pending_zdo.push(DiscoveryTask::EnrollDevice {
@@ -443,6 +469,7 @@ pub fn parse_zdo_and_discovery(
                         has_battery,
                         has_ias,
                         has_onoff,
+                        has_level,
                     });
                 }
             }
@@ -470,7 +497,36 @@ pub fn parse_zdo_and_discovery(
                 }
             }
         }
-
+        0x0006 if zcl_data.len() >= 1 => {
+            let rx_seq = b(zcl_data, 0);
+            log_ts!(
+                "[ZDO] Получен Match_Desc_req (seq=0x{:02X}) от 0x{:04X} -> отвечаем EP=1",
+                rx_seq,
+                sender
+            );
+            pending_zdo.push(DiscoveryTask::MatchDescReply(sender, rx_seq));
+        }
+        0x0013 if zcl_data.len() >= 11 => {
+            let nwk = u16::from_le_bytes([b(zcl_data, 1), b(zcl_data, 2)]);
+            let mac = [
+                b(zcl_data, 3),
+                b(zcl_data, 4),
+                b(zcl_data, 5),
+                b(zcl_data, 6),
+                b(zcl_data, 7),
+                b(zcl_data, 8),
+                b(zcl_data, 9),
+                b(zcl_data, 10),
+            ];
+            nodes_by_eui.insert(mac, nwk);
+            eui_by_node.insert(nwk, mac);
+            log_ts!(
+                "[ANNOUNCE] Устройство 0x{:04X} (MAC {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}) в сети!",
+                nwk, b(zcl_data, 10), b(zcl_data, 9), b(zcl_data, 8), b(zcl_data, 7),
+                b(zcl_data, 6), b(zcl_data, 5), b(zcl_data, 4), b(zcl_data, 3)
+            );
+            pending_zdo.push(DiscoveryTask::ActiveEp(nwk));
+        }
         0x8021 | 0x8022 if zcl_data.len() >= 2 => {
             let status = b(zcl_data, 1);
             log_ts!(
@@ -485,7 +541,6 @@ pub fn parse_zdo_and_discovery(
                 pending_zdo.push(DiscoveryTask::ClearPendingBind(sender));
             }
         }
-
         // ZDO Mgmt_Lqi_rsp (0x8031) — список всех соседей роутера (2-й прыжок mesh-сети)
         0x8031 if zcl_data.len() >= 5 => {
             let status = b(zcl_data, 1);
@@ -516,7 +571,52 @@ pub fn parse_zdo_and_discovery(
                 }
             }
         }
-
+        0x8033 => {
+            if zcl_data.len() >= 5 && zcl_data[1] == 0x00 {
+                let total = zcl_data[2];
+                let start = zcl_data[3];
+                let count = zcl_data[4];
+                let mut pos = 5;
+                let mut items = Vec::new();
+   
+                for _ in 0..count {
+                    if pos + 12 > zcl_data.len() { break; }
+                    let mut src_mac = [0u8; 8];
+                    src_mac.copy_from_slice(&zcl_data[pos..pos + 8]);
+                    let src_ep = zcl_data[pos + 8];
+                    let cluster = u16::from_le_bytes([zcl_data[pos + 9], zcl_data[pos + 10]]);
+                    let dst_mode = zcl_data[pos + 11];
+                    pos += 12;
+   
+                    if dst_mode == 0x03 && pos + 9 <= zcl_data.len() {
+                        let mut dst_mac = [0u8; 8];
+                        dst_mac.copy_from_slice(&zcl_data[pos..pos + 8]);
+                        let dst_ep = zcl_data[pos + 8];
+                        pos += 9;
+                        items.push(format!(
+                            r#"{{"from":"{}","from_ep":{},"cluster":{},"to":"{}","to_ep":{}}}"#,
+                            crate::utils::format_eui64_hex(&src_mac),
+                            src_ep,
+                            cluster,
+                            crate::utils::format_eui64_hex(&dst_mac),
+                            dst_ep
+                        ));
+                    } else if dst_mode == 0x01 && pos + 2 <= zcl_data.len() {
+                        pos += 2;
+                    } else {
+                        break;
+                    }
+                }
+   
+                let json = format!(
+                    r#"{{"nwk":"0x{:04X}","total":{},"start":{},"items":[{}]}}"#,
+                    sender, total, start, items.join(",")
+                );
+                log_ts!("[ZDO 0x8033] Таблица привязок 0x{:04X}: {}", sender, json);
+                let _ = mqtt_tx.send(("zigbee/bridge/bindings".to_string(), json));
+            }
+        }
+   
         _ => {
             if is_ash_debug() {
                 log_ts!(

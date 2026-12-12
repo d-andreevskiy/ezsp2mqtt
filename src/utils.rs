@@ -60,6 +60,15 @@ pub fn pulse_led(led: &str) {
     let _ = fs::write(&path, "0");
 }
 
+// pub fn parse_eui64_hex(s: &str) -> Option<[u8; 8]> {
+//     let hex = s.trim().trim_start_matches("0x").trim_start_matches("0X");
+//     if hex.len() != 16 {
+//         return None;
+//     }
+//     let val = u64::from_str_radix(hex, 16).ok()?;
+//     Some(val.to_be_bytes()) // Если format_eui64_hex использует u64::from_be_bytes
+// }
+
 pub fn parse_eui64_hex(s: &str) -> Option<[u8; 8]> {
     let hex = s.trim().trim_start_matches("0x").trim_start_matches("0X");
     if hex.len() != 16 {

@@ -2,6 +2,7 @@ mod ash;
 mod devices;
 mod ezsp;
 mod mqtt;
+mod quirks;
 mod utils;
 
 use ezsp::EzspHost;
@@ -19,6 +20,7 @@ fn main() {
 
     log_ts!("=== Запуск Zigbee-шлюза RK3328 (EZSP v8 + MQTT) ===");
 
+    quirks::init();
     let (mqtt_tx, mqtt_rx) = start_mqtt_worker();
     let mut ezsp = EzspHost::new(mqtt_tx);
 
@@ -64,6 +66,8 @@ fn main() {
     // Ставим в очередь автоопрос эндпоинтов (Active_EP_req 0x0005) для всех известных устройств
     let known_nodes: Vec<u16> = ezsp.eui_by_node.keys().copied().collect();
     for nwk in known_nodes {
+        // Читаем ManufacturerName (0x0004) и ModelIdentifier (0x0005)
+        ezsp.send_zcl_unicast(nwk, 1, 0x0000, &[0x00, 0x03, 0x04, 0x00, 0x05, 0x00]);
         ezsp.pending_zdo.push(devices::DiscoveryTask::ActiveEp(nwk));
     }
 
