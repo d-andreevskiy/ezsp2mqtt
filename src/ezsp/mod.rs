@@ -292,6 +292,22 @@ impl EzspHost {
                 log_ts!("MqttCommand::ReadBindings #{{&nvk}}");
                 self.read_bind_table(nwk, 0);
             }
+            MqttCommand::SyncDevices(list) => {
+                let mut added = 0usize;
+                for (mac, nwk) in list {
+                    if !self.nodes_by_eui.contains_key(&mac) {
+                        self.nodes_by_eui.insert(mac, nwk);
+                        self.eui_by_node.entry(nwk).or_insert(mac);
+                        added += 1;
+                    }
+                }
+                if added > 0 {
+                    log_ts!(
+                        "[MQTT SYNC] Восстановлено {} устройств из кэша брокера",
+                        added
+                    );
+                }
+            }
         }
     }
 

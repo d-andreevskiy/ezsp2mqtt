@@ -174,7 +174,7 @@ pub fn handle_dimmer_cluster(ctx: &crate::devices::ZclPacketCtx<'_>) {
                     ctx.src_ep,
                     json
                 );
-                let _ = ctx.mqtt_tx.send((ctx.dev_topic_prefix.to_string(), json));
+                let _ = ctx.mqtt_tx.send((format!("zigbee/{}", ctx.dev_topic_prefix), json));
             }
             // Cluster 0x0008, Attr 0x0000 (CurrentLevel, Uint8 = 0x20)
             (0x0008, 0x0000, 0x20) if pos < data.len() => {
@@ -191,7 +191,7 @@ pub fn handle_dimmer_cluster(ctx: &crate::devices::ZclPacketCtx<'_>) {
                     ctx.src_ep,
                     json
                 );
-                let _ = ctx.mqtt_tx.send((ctx.dev_topic_prefix.to_string(), json));
+                let _ = ctx.mqtt_tx.send((format!("zigbee/{}", ctx.dev_topic_prefix), json));
             }
             _ => break,
         }

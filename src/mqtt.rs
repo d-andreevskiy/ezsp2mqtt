@@ -14,6 +14,7 @@ pub enum MqttCommand {
     Bind(PendingBind),
     Interview(u16),
     ReadBindings(u16),
+    SyncDevices(Vec<([u8; 8], u16)>),
 }
 
 pub fn start_mqtt_worker() -> (Sender<(String, String)>, Receiver<MqttCommand>) {
@@ -24,11 +25,7 @@ pub fn start_mqtt_worker() -> (Sender<(String, String)>, Receiver<MqttCommand>) 
         let mut mqttoptions = MqttOptions::new("rk3328-zigbee-gw", MQTT_HOST, MQTT_PORT);
         mqttoptions.set_keep_alive(Duration::from_secs(10));
 
-        let (client, mut connection) = Client::new(mqttoptions, 32);
-        let _ = client.subscribe("zigbee/bridge/#", QoS::AtMostOnce);
-        let _ = client.subscribe("zigbee/+/set", QoS::AtMostOnce);
-//        let _ = client.subscribe("zigbee/bridge/permit_join", QoS::AtMostOnce);
-        let _ = client.publish("zigbee/bridge/state", QoS::AtLeastOnce, true, "online");
+        let (client, mut connection) = Client::new(mqttoptions, 256);
 
         for notification in connection.iter() {
             while let Ok((topic, payload)) = pub_rx.try_recv() {
@@ -37,8 +34,44 @@ pub fn start_mqtt_worker() -> (Sender<(String, String)>, Receiver<MqttCommand>) 
             }
 
             match notification {
+                Ok(Event::Incoming(Incoming::ConnAck(_))) => {
+                    let _ = client.subscribe("zigbee/bridge/#", QoS::AtMostOnce);
+                    let _ = client.subscribe("zigbee/+/set", QoS::AtMostOnce);
+                    let _ = client.publish("zigbee/bridge/state", QoS::AtLeastOnce, true, "online");
+                }
                 Ok(Event::Incoming(Incoming::Publish(p))) => {
                     let text = String::from_utf8_lossy(&p.payload).to_string();
+
+                    if p.topic == "zigbee/bridge/devices" {
+                        if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&text) {
+                            let mut list = Vec::new();
+                            for item in arr {
+                                if let (Some(mac_s), Some(nwk_s)) =
+                                    (item["mac"].as_str(), item["nwk"].as_str())
+                                {
+                                    let m_clean =
+                                        mac_s.trim().trim_start_matches("0x").trim_start_matches("0X");
+                                    let n_clean =
+                                        nwk_s.trim().trim_start_matches("0x").trim_start_matches("0X");
+                                    if let (Ok(m_val), Ok(nwk)) = (
+                                        u64::from_str_radix(m_clean, 16),
+                                        u16::from_str_radix(n_clean, 16),
+                                    ) {
+                                        if nwk != 0 && nwk != 0xFFFF {
+                                            let mut le = m_val.to_be_bytes();
+                                            le.reverse();
+                                            list.push((le, nwk));
+                                        }
+                                    }
+                                }
+                            }
+                            if !list.is_empty() {
+                                let _ = cmd_tx.send(MqttCommand::SyncDevices(list));
+                            }
+                        }
+                        continue;
+                    }
+
                     if p.topic == "zigbee/bridge/permit_join" {
                         let secs = serde_json::from_str::<serde_json::Value>(&text)
                             .ok()
@@ -88,8 +121,8 @@ pub fn start_mqtt_worker() -> (Sender<(String, String)>, Receiver<MqttCommand>) 
                             continue;
                         }
                     }
+
                     if p.topic == "zigbee/bridge/interview" {
-                        let text = String::from_utf8_lossy(&p.payload);
                         let clean = text
                             .trim()
                             .trim_start_matches("0x")
@@ -99,9 +132,12 @@ pub fn start_mqtt_worker() -> (Sender<(String, String)>, Receiver<MqttCommand>) 
                         }
                         continue;
                     }
+
                     if p.topic == "zigbee/bridge/read_bindings" {
-                        let raw = String::from_utf8_lossy(&p.payload);
-                        let clean = raw.trim().trim_start_matches("0x").trim_start_matches("0X");
+                        let clean = text
+                            .trim()
+                            .trim_start_matches("0x")
+                            .trim_start_matches("0X");
                         if let Ok(nwk) = u16::from_str_radix(clean, 16) {
                             let _ = cmd_tx.send(MqttCommand::ReadBindings(nwk));
                         }

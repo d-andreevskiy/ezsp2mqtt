@@ -33,3 +33,8 @@
 - model: TS011F
   type: plug
   name: Умная розетка
+
+- vendor: ja5osu5g
+  model: TS004F-Loginovo
+  type: button
+  name: Кнопка Zigbee (Custom)
