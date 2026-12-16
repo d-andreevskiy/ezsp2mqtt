@@ -119,3 +119,55 @@ fn publish_motion(ctx: &ZclPacketCtx<'_>, motion: bool) {
         if motion { "true".to_string() } else { "false".to_string() },
     ));
 }
+
+
+pub fn enroll_occupancy(host: &mut EzspHost, node_id: u16, ep: u8) {
+    if let Some(&eui) = host.eui_by_node.get(&node_id) {
+        let mut payload = Vec::with_capacity(22);
+        payload.push(0x01);
+        payload.extend_from_slice(&eui);
+        payload.push(ep);
+        payload.extend_from_slice(&0x0406u16.to_le_bytes());
+        payload.push(0x03);
+        payload.extend_from_slice(&host.coord_eui64);
+        payload.push(0x01);
+
+        log_ts!("[BIND] Привязываем Cluster 0x0406 (Occupancy) устройства 0x{:04X}...", node_id);
+        host.send_zdo_request(node_id, 0x0021, &payload);
+    }
+
+    // Configure Reporting: Cluster 0x0406, Attr 0x0000 (Occupancy), DataType 0x18 (Bitmap8), min=0, max=3600
+    let cfg_rep_occ = [0x00, 0x08, 0x06, 0x00, 0x00, 0x18, 0x00, 0x00, 0x10, 0x0E];
+    host.send_zcl_unicast(node_id, ep, 0x0406, &cfg_rep_occ);
+    thread::sleep(Duration::from_millis(40));
+
+    // Батарейка (0x0001)
+    let cfg_rep_bat = [0x00, 0x06, 0x06, 0x00, 0x21, 0x00, 0x20, 0x10, 0x0E, 0x60, 0x54, 0x01];
+    host.send_zcl_unicast(node_id, ep, 0x0001, &cfg_rep_bat);
+
+    mark_sensor_active(node_id);
+    log_ts!("[ENROLL] Occupancy (0x0406) + Battery для 0x{:04X} выполнены.", node_id);
+}
+
+pub fn handle_occupancy_cluster(ctx: &ZclPacketCtx<'_>) {
+    if ctx.zcl_data.len() < 7 {
+        return;
+    }
+    let fctrl = ctx.zcl_data[0];
+    let cmd = ctx.zcl_data[2];
+
+    // Global Report Attributes (0x0A) или Read Attributes Response (0x01)
+    if (fctrl & 0x03) == 0x00 && (cmd == 0x0A || cmd == 0x01) {
+        let attr_id = u16::from_le_bytes([ctx.zcl_data[3], ctx.zcl_data[4]]);
+        if attr_id == 0x0000 {
+            let val = if cmd == 0x01 {
+                // В Read Attributes Response есть байт статуса (data[5]), тип (data[6]), значение (data[7])
+                ctx.zcl_data.get(7).copied().unwrap_or(0)
+            } else {
+                // В Report Attributes: тип (data[5] == 0x18), значение (data[6])
+                ctx.zcl_data.get(6).copied().unwrap_or(0)
+            };
+            publish_motion(ctx, (val & 0x01) != 0);
+        }
+    }
+}

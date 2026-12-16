@@ -126,6 +126,7 @@ impl EzspHost {
             log_ts!("[EZSP] networkInit (из NVRAM): 0x{:02X}", st);
             if st == 0x00 {
                 let _ = self.send_ezsp(0x0055, &[0x00, 0x03]);
+                let _ = self.send_ezsp(0x0055, &[0x01, 0x02]); // <-- Разрешаем Zigbee 3.0 TCLK (generate new TC link key)
                 let _ = self.send_ezsp(0x0055, &[0x07, 0x01]);
                 let _ = self.send_ezsp(0x0055, &[0x08, 0x00]);
                 // Устанавливаем мощность передатчика радиомодуля +4 dBm

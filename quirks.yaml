@@ -38,3 +38,8 @@
   model: TS004F-Loginovo
   type: button
   name: Кнопка Zigbee (Custom)
+
+- model: TS202PIR2-z
+  type: sensor
+  name: Датчик движения PIR (Custom)
+

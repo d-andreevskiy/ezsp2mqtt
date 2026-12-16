@@ -293,7 +293,10 @@ fn main() {
                                     .and_modify(|existing| {
                                         existing.vendor = dev.vendor.clone();
                                         existing.model = dev.model.clone();
-                                        existing.dev_type = dev.dev_type.clone();
+                                        if existing.dev_type != "sensor" || dev.dev_type == "sensor"
+                                        {
+                                            existing.dev_type = dev.dev_type.clone();
+                                        }
                                         existing.nwk = dev.nwk.clone();
                                         existing.lqi = dev.lqi;
                                         existing.ep = dev.ep;

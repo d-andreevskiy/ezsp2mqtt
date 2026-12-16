@@ -48,6 +48,7 @@ pub enum DiscoveryTask {
         has_basic: bool,
         has_battery: bool,
         has_ias: bool,
+        has_occupancy: bool,
         has_onoff: bool,
         has_level: bool,
     },
@@ -257,6 +258,7 @@ pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
                     has_basic: false,
                     has_battery: false,
                     has_ias: true,
+                    has_occupancy: true,
                     has_onoff: true,
                     has_level: false,
                 });
@@ -265,6 +267,7 @@ pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
 
         0x0006 | 0x0008 => dimmer::handle_dimmer_cluster(&ctx),
         0x000A => common::handle_time_cluster(&mut ctx),
+        0x0406 => motion_sensor::handle_occupancy_cluster(&mut ctx),
         0x0500 => motion_sensor::handle_ias_cluster(&mut ctx),
         0x0B04 => smart_plug::handle_electrical_cluster(&ctx),
         0xEF00 => tuya_smoke::handle_tuya_cluster(&ctx),
@@ -282,6 +285,7 @@ pub fn execute_discovery_task(host: &mut EzspHost, task: DiscoveryTask) {
             has_basic,
             has_battery,
             has_ias,
+            has_occupancy,
             has_onoff,
             has_level,
         } => {
@@ -311,6 +315,8 @@ pub fn execute_discovery_task(host: &mut EzspHost, task: DiscoveryTask) {
             common::enroll_base_device(host, node_id, ep, has_basic, has_battery, has_onoff);
             if has_ias {
                 motion_sensor::enroll_ias_zone(host, node_id, ep);
+            } else if has_occupancy {
+                motion_sensor::enroll_occupancy(host, node_id, ep);
             }
             if has_onoff {
                 host.send_zcl_unicast(node_id, ep, 0x0006, &[0x00, 0x01, 0x00, 0x00]);
@@ -458,6 +464,7 @@ pub fn parse_zdo_and_discovery(
                 let has_basic = in_clusters.iter().any(|c| c == "0x0000");
                 let has_battery = in_clusters.iter().any(|c| c == "0x0001");
                 let has_ias = in_clusters.iter().any(|c| c == "0x0500");
+                let has_occupancy = in_clusters.iter().any(|c| c == "0x0406");
                 let has_onoff = in_clusters.iter().any(|c| c == "0x0006");
                 let has_level = in_clusters.iter().any(|c| c == "0x0008");
 
@@ -468,6 +475,7 @@ pub fn parse_zdo_and_discovery(
                         has_basic,
                         has_battery,
                         has_ias,
+                        has_occupancy,
                         has_onoff,
                         has_level,
                     });
@@ -578,16 +586,18 @@ pub fn parse_zdo_and_discovery(
                 let count = zcl_data[4];
                 let mut pos = 5;
                 let mut items = Vec::new();
-   
+
                 for _ in 0..count {
-                    if pos + 12 > zcl_data.len() { break; }
+                    if pos + 12 > zcl_data.len() {
+                        break;
+                    }
                     let mut src_mac = [0u8; 8];
                     src_mac.copy_from_slice(&zcl_data[pos..pos + 8]);
                     let src_ep = zcl_data[pos + 8];
                     let cluster = u16::from_le_bytes([zcl_data[pos + 9], zcl_data[pos + 10]]);
                     let dst_mode = zcl_data[pos + 11];
                     pos += 12;
-   
+
                     if dst_mode == 0x03 && pos + 9 <= zcl_data.len() {
                         let mut dst_mac = [0u8; 8];
                         dst_mac.copy_from_slice(&zcl_data[pos..pos + 8]);
@@ -607,16 +617,19 @@ pub fn parse_zdo_and_discovery(
                         break;
                     }
                 }
-   
+
                 let json = format!(
                     r#"{{"nwk":"0x{:04X}","total":{},"start":{},"items":[{}]}}"#,
-                    sender, total, start, items.join(",")
+                    sender,
+                    total,
+                    start,
+                    items.join(",")
                 );
                 log_ts!("[ZDO 0x8033] Таблица привязок 0x{:04X}: {}", sender, json);
                 let _ = mqtt_tx.send(("zigbee/bridge/bindings".to_string(), json));
             }
         }
-   
+
         _ => {
             if is_ash_debug() {
                 log_ts!(
