@@ -59,6 +59,7 @@ pub enum DiscoveryTask {
     SetEndpoints(u16, Vec<u8>),
     WakeupBind(u16),
     ClearPendingBind(u16),
+    ReadBindings(u16, u8),
 }
 
 pub struct ZclPacketCtx<'a> {
@@ -232,6 +233,16 @@ pub fn publish_bridge_state(host: &EzspHost) {
         .send(("zigbee/bridge/map".to_string(), map_json));
 }
 
+pub fn forget_device(mac: Option<[u8; 8]>, nwk: Option<u16>) {
+    if let Ok(mut links) = mesh_links().lock() {
+        links.retain(|l| {
+            let match_mac = mac.map(|m| l.to_mac == m).unwrap_or(false);
+            let match_nwk = nwk.map(|id| l.to == id || l.from == id).unwrap_or(false);
+            !(match_mac || match_nwk)
+        });
+    }
+}
+
 /// Диспетчер входящих ZCL-пакетов от устройств
 pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
     let sender = ctx.sender;
@@ -378,6 +389,15 @@ pub fn execute_discovery_task(host: &mut EzspHost, task: DiscoveryTask) {
         }
         DiscoveryTask::MatchDescReply(node_id, rx_seq) => {
             host.send_zdo_request(node_id, 0x8006, &[rx_seq, 0x00, 0x00, 0x00, 0x01, 0x01]);
+        }
+        DiscoveryTask::ReadBindings(node_id, start_index) => {
+            let seq = next_zcl_seq();
+            log_ts!(
+                "[ZDO 0x0033] Запрашиваем таблицу привязок 0x{:04X} (start={})...",
+                node_id,
+                start_index
+            );
+            host.send_zdo_request(node_id, 0x0033, &[seq, start_index]);
         }
     }
 }
@@ -625,6 +645,21 @@ pub fn parse_zdo_and_discovery(
                     start,
                     items.join(",")
                 );
+                let next_start = start.saturating_add(count);
+                if next_start < total && count > 0 {
+                    let next_start = start.saturating_add(count);
+                    if next_start < total
+                        && count > 0
+                        && !pending_zdo
+                            .iter()
+                            .any(|t| matches!(t, DiscoveryTask::ReadBindings(id, s) if *id == sender && *s == next_start))
+                    {
+                        pending_zdo.push(DiscoveryTask::ReadBindings(sender, next_start));
+                    }
+
+                    pending_zdo.push(DiscoveryTask::ReadBindings(sender, next_start));
+                }
+
                 log_ts!("[ZDO 0x8033] Таблица привязок 0x{:04X}: {}", sender, json);
                 let _ = mqtt_tx.send(("zigbee/bridge/bindings".to_string(), json));
             }

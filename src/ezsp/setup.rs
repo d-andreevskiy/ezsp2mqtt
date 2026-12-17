@@ -232,6 +232,37 @@ impl EzspHost {
             let _ = self.send_ezsp(0x0005, &[]);
         }
 
+        // 3. Опрашиваем текущий статус (OnOff и Brightness) у всех сетевых роутеров (220В)
+        let router_nodes: Vec<u16> = self
+            .eui_by_node
+            .keys()
+            .copied()
+            .filter(|&id| id != 0x0000 && id != 0xFFFF)
+            .collect();
+
+        for node_id in router_nodes {
+            // Пропускаем спящие батарейные устройства (они не в таблице соседей роутеров)
+            if let Some(&mac) = self.eui_by_node.get(&node_id) {
+                let mac_hex = format_eui64_hex(&mac);
+                let (_, _, dev_type, forced_eps) = crate::quirks::resolve_device(&mac_hex, false);
+                if dev_type == "sensor" || dev_type == "button" {
+                    continue;
+                }
+                let eps = forced_eps.unwrap_or_else(|| {
+                    self.eps_by_node
+                        .get(&node_id)
+                        .cloned()
+                        .unwrap_or_else(|| vec![1])
+                });
+                for ep in eps {
+                    self.send_zcl_unicast(node_id, ep, 0x0006, &[0x00, 0x10, 0x00, 0x00]);
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    self.send_zcl_unicast(node_id, ep, 0x0008, &[0x00, 0x11, 0x00, 0x00]);
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
+        }
+
         log_ts!(
             "[NCP] Загружено устройств из модема: {} (активных NodeID: {})",
             self.nodes_by_eui.len(),

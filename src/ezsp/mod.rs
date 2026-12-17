@@ -308,6 +308,45 @@ impl EzspHost {
                     );
                 }
             }
+            MqttCommand::RemoveDevice { mac, nwk } => {
+                let nwk_clean = nwk.trim().trim_start_matches("0x").trim_start_matches("0X");
+                let parsed_nwk = u16::from_str_radix(nwk_clean, 16).ok();
+                let parsed_mac = crate::utils::parse_eui64_hex(&mac);
+
+                let target_nwk = parsed_nwk
+                    .or_else(|| parsed_mac.and_then(|m| self.nodes_by_eui.get(&m).copied()));
+                let target_mac = parsed_mac
+                    .or_else(|| target_nwk.and_then(|id| self.eui_by_node.get(&id).copied()));
+
+                if let (Some(node_id), Some(eui)) = (target_nwk, target_mac) {
+                    // ZDO Mgmt_Leave_req (Cluster 0x0034): seq(1) + IEEE_addr(8, LE) + flags(1: 0x00 = leave without rejoin)
+                    let mut payload = Vec::with_capacity(10);
+                    payload.push(0x01);
+                    payload.extend_from_slice(&eui);
+                    payload.push(0x00);
+
+                    log_ts!(
+                        "[LEAVE] Отправляем Mgmt_Leave_req (0x0034) устройству 0x{:04X} ({})",
+                        node_id,
+                        mac
+                    );
+                    self.send_zdo_request(node_id, 0x0034, &payload);
+                }
+
+                if let Some(eui) = target_mac {
+                    if let Some(old_nwk) = self.nodes_by_eui.remove(&eui) {
+                        self.eui_by_node.remove(&old_nwk);
+                        self.eps_by_node.remove(&old_nwk);
+                    }
+                }
+                if let Some(node_id) = target_nwk {
+                    self.eui_by_node.remove(&node_id);
+                    self.eps_by_node.remove(&node_id);
+                }
+
+                crate::devices::forget_device(target_mac, target_nwk);
+                crate::devices::publish_bridge_state(self);
+                            }
         }
     }
 

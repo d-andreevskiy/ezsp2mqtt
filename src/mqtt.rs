@@ -15,6 +15,7 @@ pub enum MqttCommand {
     Interview(u16),
     ReadBindings(u16),
     SyncDevices(Vec<([u8; 8], u16)>),
+    RemoveDevice { mac: String, nwk: String },
 }
 
 pub fn start_mqtt_worker() -> (Sender<(String, String)>, Receiver<MqttCommand>) {
@@ -49,10 +50,14 @@ pub fn start_mqtt_worker() -> (Sender<(String, String)>, Receiver<MqttCommand>) 
                                 if let (Some(mac_s), Some(nwk_s)) =
                                     (item["mac"].as_str(), item["nwk"].as_str())
                                 {
-                                    let m_clean =
-                                        mac_s.trim().trim_start_matches("0x").trim_start_matches("0X");
-                                    let n_clean =
-                                        nwk_s.trim().trim_start_matches("0x").trim_start_matches("0X");
+                                    let m_clean = mac_s
+                                        .trim()
+                                        .trim_start_matches("0x")
+                                        .trim_start_matches("0X");
+                                    let n_clean = nwk_s
+                                        .trim()
+                                        .trim_start_matches("0x")
+                                        .trim_start_matches("0X");
                                     if let (Ok(m_val), Ok(nwk)) = (
                                         u64::from_str_radix(m_clean, 16),
                                         u16::from_str_radix(n_clean, 16),
@@ -140,6 +145,15 @@ pub fn start_mqtt_worker() -> (Sender<(String, String)>, Receiver<MqttCommand>) 
                             .trim_start_matches("0X");
                         if let Ok(nwk) = u16::from_str_radix(clean, 16) {
                             let _ = cmd_tx.send(MqttCommand::ReadBindings(nwk));
+                        }
+                        continue;
+                    }
+
+                    if p.topic == "zigbee/bridge/remove" {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                            let mac = v["mac"].as_str().unwrap_or("").to_string();
+                            let nwk = v["nwk"].as_str().unwrap_or("").to_string();
+                            let _ = cmd_tx.send(MqttCommand::RemoveDevice { mac, nwk });
                         }
                         continue;
                     }

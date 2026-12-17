@@ -4,6 +4,8 @@
   let tab = $state("devices");
   let online = $state(false);
   let lteApn = $state("internet");
+  let editMode = $state(false);
+
   let ethForm = $state({
     mode: "dhcp",
     ip: "10.0.0.1/24",
@@ -94,6 +96,12 @@
     setTimeout(() => (bindMsg = ""), 6000);
   }
 
+  async function removeDevice(d) {
+    if (!confirm(`Забыть устройство ${d.model || d.mac} (${d.nwk})?`)) return;
+    gw.devices = gw.devices.filter((item) => item.mac !== d.mac);
+    await post("/api/zigbee/remove", { mac: d.mac, nwk: d.nwk });
+  }
+
   onMount(() => {
     refresh();
     const id = setInterval(refresh, 1500);
@@ -120,15 +128,27 @@
       WAN / LTE
     </button>
   </nav>
-  <button
-    class="btn-join"
-    class:active={gw.permit_join > 0}
-    onclick={toggleJoin}
-  >
-    {gw.permit_join > 0
-      ? `Поиск (${gw.permit_join}с)...`
-      : "+ Добавить устройство"}
-  </button>
+
+  <div style="display:flex; align-items:center; gap:8px;">
+    {#if tab === "devices"}
+      <button
+        class="btn-join"
+        class:active={editMode}
+        onclick={() => (editMode = !editMode)}
+      >
+        {editMode ? "Готово" : "Редактировать"}
+      </button>
+    {/if}
+    <button
+      class="btn-join"
+      class:active={gw.permit_join > 0}
+      onclick={toggleJoin}
+    >
+      {gw.permit_join > 0
+        ? `Поиск (${gw.permit_join}с)...`
+        : "+ Добавить устройство"}
+    </button>
+  </div>
 </header>
 
 <main>
@@ -153,6 +173,16 @@
               </span>
             {:else}
               <span class="badge">LQI {d.lqi || 0}</span>
+            {/if}
+            {#if editMode}
+              <button
+                class="badge"
+                style="border:none; cursor:pointer; background:#3a1d24; color:#ff8a9b;"
+                title="Забыть устройство"
+                onclick={() => removeDevice(d)}
+              >
+                ✕
+              </button>
             {/if}
           </div>
 

@@ -321,9 +321,21 @@ fn main() {
                         }
                         continue;
                     }
-
                     if p.topic == "zigbee/bridge/bindings" {
                         if let Ok(v) = serde_json::from_str::<Value>(&payload) {
+                            let start = v["start"].as_u64().unwrap_or(0);
+                            if start > 0 && st.bindings["nwk"] == v["nwk"] {
+                                if let (Some(old_items), Some(new_items)) =
+                                    (st.bindings["items"].as_array_mut(), v["items"].as_array())
+                                {
+                                    for item in new_items {
+                                        if !old_items.contains(item) {
+                                            old_items.push(item.clone());
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
                             st.bindings = v;
                         }
                         continue;
@@ -559,6 +571,27 @@ fn main() {
                     make_resp(r#"{"error":"bad json"}"#.into(), "application/json", 400)
                 }
             }
+            (Method::Post, "/api/zigbee/remove") => {
+                let mut body = String::new();
+                let _ = req.as_reader().read_to_string(&mut body);
+                if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                    let mac = v["mac"].as_str().unwrap_or("").to_lowercase();
+                    let nwk = v["nwk"].as_str().unwrap_or("").to_string();
+
+                    if let Ok(mut st) = state.write() {
+                        st.devices.remove(&mac);
+                        st.links
+                            .retain(|l| l.to.to_lowercase() != nwk.to_lowercase());
+                    }
+
+                    let msg = format!(r#"{{"mac":"{}","nwk":"{}"}}"#, mac, nwk);
+                    pub_mqtt("zigbee/bridge/remove", msg);
+                    make_resp(r#"{"status":"removed"}"#.into(), "application/json", 200)
+                } else {
+                    make_resp(r#"{"error":"bad json"}"#.into(), "application/json", 400)
+                }
+            }
+
             (Method::Post, "/api/zigbee/read_bindings") => {
                 let mut body = String::new();
                 let _ = req.as_reader().read_to_string(&mut body);

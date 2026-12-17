@@ -43,3 +43,13 @@
   type: sensor
   name: Датчик движения PIR (Custom)
 
+
+- vendor: _TZE204_yojqa8xn
+  model: TS0601
+  type: sensor
+  name: Датчик утечки газа Tuya
+
+- vendor: ESPRESSIF
+  model: esp32c6
+  type: button
+  name: Выключатель ESP32-C6
