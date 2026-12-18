@@ -102,10 +102,39 @@
     await post("/api/zigbee/remove", { mac: d.mac, nwk: d.nwk });
   }
 
+  let bindModalDev = $state(null);
+
+  async function openBindModal(d) {
+    bindModalDev = d;
+    bindForm.from = d.mac;
+    bindForm.from_ep = getEps(d)[0];
+    if (!bindForm.to || bindForm.to === d.mac) {
+      const firstTarget = sortedDevices.find(
+        (x) =>
+          x.mac !== d.mac &&
+          (x.type === "light" || x.type === "dimmer" || x.type === "plug"),
+      );
+      if (firstTarget) {
+        bindForm.to = firstTarget.mac;
+        bindForm.to_ep = getEps(firstTarget)[0];
+      }
+    }
+    if (d.nwk && d.nwk !== "—") {
+      await post("/api/zigbee/read_bindings", { nwk: d.nwk });
+    }
+  }
+
   onMount(() => {
     refresh();
     const id = setInterval(refresh, 1500);
     return () => clearInterval(id);
+  });
+
+  $effect(() => {
+    document.body.style.overflow = bindModalDev ? "hidden" : "";
+    return () => {
+      document.body.style.overflow = "";
+    };
   });
 </script>
 
@@ -174,6 +203,15 @@
             {:else}
               <span class="badge">LQI {d.lqi || 0}</span>
             {/if}
+            <button
+              class="badge"
+              style="border:none; cursor:pointer;"
+              title="Настроить прямые связи (Binding)"
+              onclick={() => openBindModal(d)}
+            >
+              Связи
+            </button>
+
             {#if editMode}
               <button
                 class="badge"
@@ -484,5 +522,145 @@
         </button>
       </div>
     </section>
+  {/if}
+  {#if bindModalDev}
+    <div
+      class="modal-backdrop"
+      onclick={(e) => {
+        if (e.target === e.currentTarget) bindModalDev = null;
+      }}
+    >
+      <div class="modal-card">
+        <div class="card-head" style="margin-bottom:12px;">
+          <div>
+            <div class="dev-title">
+              Связи: {bindModalDev.model || bindModalDev.mac}
+            </div>
+            <div class="dev-sub">{bindModalDev.mac} ({bindModalDev.nwk})</div>
+          </div>
+          <button
+            class="badge"
+            style="border:none; cursor:pointer;"
+            onclick={() => (bindModalDev = null)}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div class="row" style="gap:8px; margin-bottom:10px;">
+          <label class="form-group" style="flex:1; margin:0;">
+            <span>Канал источника</span>
+            <select bind:value={bindForm.from_ep}>
+              {#each getEps(bindModalDev) as ep}
+                <option value={ep}>EP {ep}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="form-group" style="flex:1; margin:0;">
+            <span>Кластер</span>
+            <select bind:value={bindForm.cluster}>
+              <option value={6}>0x0006 (Вкл/Выкл)</option>
+              <option value={8}>0x0008 (Яркость)</option>
+              <option value={768}>0x0300 (Цвет)</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="form-group">
+          <span>Получатель (Лампа / Диммер / Розетка)</span>
+          <select
+            bind:value={bindForm.to}
+            onchange={() => (bindForm.to_ep = getEps(dstDevice)[0])}
+          >
+            {#each sortedDevices.filter((x) => x.mac !== bindModalDev.mac) as target (target.mac)}
+              <option value={target.mac}>
+                {target.model || target.mac} ({target.nwk})
+              </option>
+            {/each}
+          </select>
+        </label>
+
+        <label class="form-group">
+          <span>Канал получателя</span>
+          <select bind:value={bindForm.to_ep}>
+            {#each getEps(dstDevice) as ep}
+              <option value={ep}>EP {ep}</option>
+            {/each}
+          </select>
+        </label>
+
+        <div class="row" style="gap:8px; margin-top:12px;">
+          <button
+            class="toggle-btn on"
+            style="flex:1;"
+            onclick={() => submitBind(true)}
+          >
+            + Связать
+          </button>
+          <button
+            class="toggle-btn"
+            style="flex:1;"
+            onclick={() =>
+              post("/api/zigbee/read_bindings", { nwk: bindModalDev.nwk })}
+          >
+            Прочитать память
+          </button>
+        </div>
+
+        {#if bindMsg}
+          <div class="muted-sm" style="margin-top:8px; color:#7ce38b;">
+            {bindMsg}
+          </div>
+        {/if}
+
+        <hr style="border:none; border-top:1px solid #2b313d; margin:14px 0;" />
+
+        <div class="dev-sub" style="margin-bottom:8px;">
+          Активные привязки в памяти ({gw.bindings?.nwk === bindModalDev.nwk
+            ? gw.bindings?.items?.length || 0
+            : "ожидание..."}):
+        </div>
+
+        {#if gw.bindings?.nwk === bindModalDev.nwk && gw.bindings?.items?.length > 0}
+          <div
+            style="display:flex; flex-direction:column; gap:6px; max-height:180px; overflow-y:auto;"
+          >
+            {#each gw.bindings.items as item}
+              {@const dstDev = sortedDevices.find(
+                (x) => x.mac.toLowerCase() === item.to.toLowerCase(),
+              )}
+              <div
+                class="row"
+                style="background:#161920; padding:6px 10px; border-radius:8px;"
+              >
+                <span class="muted-sm">
+                  EP {item.from_ep} → {dstDev ? dstDev.model : item.to} (EP {item.to_ep})
+                  [0x{item.cluster.toString(16).padStart(4, "0")}]
+                </span>
+                <button
+                  class="badge"
+                  style="border:none; cursor:pointer; background:#3a1d24; color:#ff8a9b;"
+                  onclick={() =>
+                    post("/api/zigbee/bind", {
+                      from: item.from,
+                      from_ep: item.from_ep,
+                      to: item.to,
+                      to_ep: item.to_ep,
+                      cluster: item.cluster,
+                      bind: false,
+                    })}
+                >
+                  Отвязать
+                </button>
+              </div>
+            {/each}
+          </div>
+        {:else}
+          <div class="muted-sm">
+            Нажмите кнопку на устройстве, чтобы считать его таблицу привязок
+          </div>
+        {/if}
+      </div>
+    </div>
   {/if}
 </main>

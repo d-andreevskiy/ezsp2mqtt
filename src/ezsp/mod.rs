@@ -346,7 +346,7 @@ impl EzspHost {
 
                 crate::devices::forget_device(target_mac, target_nwk);
                 crate::devices::publish_bridge_state(self);
-                            }
+            }
         }
     }
 

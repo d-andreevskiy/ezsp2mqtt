@@ -44,6 +44,7 @@ struct DeviceInfo {
     occupancy: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     battery: Option<u8>,
+    pub action: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -382,6 +383,10 @@ fn main() {
                                 if let Ok(b) = payload.trim().parse::<u8>() {
                                     dev.battery = Some(b);
                                 }
+                            }
+                            "action" => {
+                                dev.dev_type = "button".into();
+                                dev.action = Some(payload.trim().to_string());
                             }
                             "state" => {
                                 if let Ok(v) = serde_json::from_str::<Value>(&payload) {

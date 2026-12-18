@@ -139,6 +139,36 @@ pub fn handle_dimmer_cluster(ctx: &crate::devices::ZclPacketCtx<'_>) {
     if data.len() < 3 {
         return;
     }
+
+    let fctrl = data[0];
+    let cmd = data[2];
+
+    // События поворотного диммера / кнопки Tuya TS004F (Cluster-specific: fctrl & 0x03 == 0x01)
+    if (fctrl & 0x03) == 0x01 && data.len() >= 4 {
+        let param = data[3];
+        let action = match (cmd, param) {
+            (0xFC, 0x00) => Some("rotate_right"),
+            (0xFC, 0x01) => Some("rotate_left"),
+            (0xFD, 0x00) => Some("single"),
+            (0xFD, 0x01) => Some("double"),
+            (0xFD, 0x02) => Some("hold"),
+            _ => None,
+        };
+        if let Some(act) = action {
+            log_ts!(
+                "🎛️ [КНОПКА 0x{:04X} ({})] Действие: {}",
+                ctx.sender,
+                ctx.dev_topic_prefix,
+                act
+            );
+            let _ = ctx.mqtt_tx.send((
+                format!("zigbee/{}/action", ctx.dev_topic_prefix),
+                act.to_string(),
+            ));
+            return;
+        }
+    }
+
     let cmd = data[2];
     // 0x0A = Report Attributes, 0x01 = Read Attributes Response
     if cmd != 0x0A && cmd != 0x01 {
@@ -174,7 +204,9 @@ pub fn handle_dimmer_cluster(ctx: &crate::devices::ZclPacketCtx<'_>) {
                     ctx.src_ep,
                     json
                 );
-                let _ = ctx.mqtt_tx.send((format!("zigbee/{}", ctx.dev_topic_prefix), json));
+                let _ = ctx
+                    .mqtt_tx
+                    .send((format!("zigbee/{}", ctx.dev_topic_prefix), json));
             }
             // Cluster 0x0008, Attr 0x0000 (CurrentLevel, Uint8 = 0x20)
             (0x0008, 0x0000, 0x20) if pos < data.len() => {
@@ -191,7 +223,9 @@ pub fn handle_dimmer_cluster(ctx: &crate::devices::ZclPacketCtx<'_>) {
                     ctx.src_ep,
                     json
                 );
-                let _ = ctx.mqtt_tx.send((format!("zigbee/{}", ctx.dev_topic_prefix), json));
+                let _ = ctx
+                    .mqtt_tx
+                    .send((format!("zigbee/{}", ctx.dev_topic_prefix), json));
             }
             _ => break,
         }

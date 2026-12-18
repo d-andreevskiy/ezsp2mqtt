@@ -39,9 +39,6 @@
   type: button
   name: Кнопка Zigbee (Custom)
 
-- model: TS202PIR2-z
-  type: sensor
-  name: Датчик движения PIR (Custom)
 
 
 - vendor: _TZE204_yojqa8xn
@@ -53,3 +50,15 @@
   model: esp32c6
   type: button
   name: Выключатель ESP32-C6
+
+- model: TS202PIR2-z
+  type: sensor
+  name: Датчик движения PIR2 (Custom)
+
+- model: TS202PIR3-z
+  type: sensor
+  name: Датчик движения PIR3 (Custom)
+
+- model: TS004F
+  type: button
+  name: Поворотный диммер TS004F
