@@ -16,6 +16,7 @@ pub enum MqttCommand {
     ReadBindings(u16),
     SyncDevices(Vec<([u8; 8], u16)>),
     RemoveDevice { mac: String, nwk: String },
+    FactoryReset {},
 }
 
 pub fn start_mqtt_worker() -> (Sender<(String, String)>, Receiver<MqttCommand>) {
@@ -156,6 +157,10 @@ pub fn start_mqtt_worker() -> (Sender<(String, String)>, Receiver<MqttCommand>) 
                             let _ = cmd_tx.send(MqttCommand::RemoveDevice { mac, nwk });
                         }
                         continue;
+                    }
+
+                    if p.topic == "zigbee/bridge/reset" {
+                        let _ = cmd_tx.send (MqttCommand::FactoryReset {} );
                     }
                 }
                 Err(_) => {

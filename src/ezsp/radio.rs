@@ -2,14 +2,14 @@ use super::setup::ZIGBEE_ALLIANCE_09_KEY;
 use super::EzspHost;
 use crate::log_ts;
 
-const ZIGBEE_TEST_KEY: [u8; 16] = [
-    0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF,
-];
+//const ZIGBEE_TEST_KEY: [u8; 16] = [
+//    0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF,
+//];
 
 impl EzspHost {
     pub fn open_permit_join(&mut self, seconds: u8) {
-        let tc_policy = if seconds > 0 { 0x03 } else { 0x01 };
-        let _ = self.send_ezsp(0x0055, &[0x00, tc_policy]);
+        let _ = self.send_ezsp(0x0055, &[0x00, 0x03]);
+        self.load_transient_tclk();
 
         if seconds > 0 {
             let mut tlk1 = Vec::with_capacity(24);
@@ -17,10 +17,10 @@ impl EzspHost {
             tlk1.extend_from_slice(&ZIGBEE_ALLIANCE_09_KEY);
             let _ = self.send_ezsp(0x00AF, &tlk1);
 
-            let mut tlk2 = Vec::with_capacity(24);
-            tlk2.extend_from_slice(&[0xFF; 8]);
-            tlk2.extend_from_slice(&ZIGBEE_TEST_KEY);
-            let _ = self.send_ezsp(0x00AF, &tlk2);
+            // let mut tlk2 = Vec::with_capacity(24);
+            // tlk2.extend_from_slice(&[0xFF; 8]);
+            // tlk2.extend_from_slice(&ZIGBEE_TEST_KEY);
+            // let _ = self.send_ezsp(0x00AF, &tlk2);
         }
 
         if let Some(data) = self.send_ezsp(0x0022, &[seconds]) {
@@ -59,7 +59,13 @@ impl EzspHost {
         let _ = self.send_ezsp(0x0034, &params);
     }
 
-    pub fn send_zcl_unicast(&mut self, node_id: u16, dst_ep: u8, cluster_id: u16, zcl_payload: &[u8]) {
+    pub fn send_zcl_unicast(
+        &mut self,
+        node_id: u16,
+        dst_ep: u8,
+        cluster_id: u16,
+        zcl_payload: &[u8],
+    ) {
         let mut params = Vec::with_capacity(22 + zcl_payload.len());
         params.push(0x00);
         params.extend_from_slice(&node_id.to_le_bytes());
@@ -90,8 +96,7 @@ impl EzspHost {
         bcast.push(0x01);
         bcast.push(zdo_payload.len() as u8);
         bcast.extend_from_slice(zdo_payload);
-   
+
         let _ = self.send_ezsp(0x0036, &bcast);
     }
-   
 }

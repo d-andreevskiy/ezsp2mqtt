@@ -6,6 +6,7 @@ pub mod smart_plug;
 pub mod tuya_smoke;
 
 use crate::ezsp::EzspHost;
+use crate::format_eui64_hex;
 use crate::log_ts;
 use crate::utils::is_ash_debug;
 use std::collections::HashMap;
@@ -60,6 +61,7 @@ pub enum DiscoveryTask {
     WakeupBind(u16),
     ClearPendingBind(u16),
     ReadBindings(u16, u8),
+    AddTransientKey([u8; 8]),
 }
 
 pub struct ZclPacketCtx<'a> {
@@ -290,6 +292,18 @@ pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
 
 pub fn execute_discovery_task(host: &mut EzspHost, task: DiscoveryTask) {
     match task {
+        DiscoveryTask::AddTransientKey(mac) => {
+            let mut tlk = Vec::with_capacity(24);
+            tlk.extend_from_slice(&mac);
+            tlk.extend_from_slice(&crate::ezsp::setup::ZIGBEE_ALLIANCE_09_KEY);
+            if let Some(d) = host.send_ezsp(0x00AF, &tlk) {
+                log_ts!(
+                    "[KEY] Персональный транзитный ключ для {} добавлен: 0x{:02X}",
+                    format_eui64_hex(&mac),
+                    d.first().copied().unwrap_or(0xFF)
+                );
+            }
+        }
         DiscoveryTask::EnrollDevice {
             node_id,
             ep,

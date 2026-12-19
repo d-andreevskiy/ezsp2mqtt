@@ -81,6 +81,11 @@ pub fn handle_async_callback(
                 //           0x03 = EMBER_NO_ACTION (переподключение знакомого устройства)
                 // status:   0x00 = STANDARD_SECURITY_SECURED_REJOIN, 0x01 = UNSECURED_JOIN
                 if (status == 0x00 || status == 0x01) && (decision == 0x00 || decision == 0x03) {
+                    if eui.len() == 8 {
+                        let mut mac = [0u8; 8];
+                        mac.copy_from_slice(eui);
+                        pending_zdo.push(DiscoveryTask::AddTransientKey(mac));
+                    }
                     let _ = mqtt_tx.send((
                         "zigbee/bridge/event".to_string(),
                         r#"{"type":"device_joined"}"#.to_string(),

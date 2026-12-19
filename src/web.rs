@@ -252,11 +252,25 @@ fn main() {
         bindings: serde_json::json!({"nwk": "", "total": 0, "items": []}),
     }));
 
+    let sse_clients: Arc<std::sync::Mutex<Vec<std::sync::mpsc::Sender<String>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    let notify_ui = {
+        let clients = Arc::clone(&sse_clients);
+        move |event_name: &str| {
+            if let Ok(mut list) = clients.lock() {
+                list.retain(|tx| tx.send(event_name.to_string()).is_ok());
+            }
+        }
+    };
+
     // Подписка на локальный брокер Mosquitto с авто-реконнектом
     let mqtt_holder: Arc<std::sync::Mutex<Option<Client>>> = Arc::new(std::sync::Mutex::new(None));
     let mqtt_holder_bg = Arc::clone(&mqtt_holder);
 
     let state_mqtt = Arc::clone(&state);
+    let sse_clients_mqtt = Arc::clone(&sse_clients);
+
     thread::spawn(move || loop {
         let mut mqttoptions = MqttOptions::new("rk3328-web", "127.0.0.1", 1883);
         mqttoptions.set_keep_alive(Duration::from_secs(10));
@@ -266,7 +280,7 @@ fn main() {
             *guard = Some(client.clone());
         }
 
-        for notification in connection.iter() {
+        'mqtt_loop: for notification in connection.iter() {
             match notification {
                 Ok(Event::Incoming(Incoming::ConnAck(_))) => {
                     let _ = client.subscribe("zigbee/#", QoS::AtMostOnce);
@@ -277,138 +291,146 @@ fn main() {
                     };
                     let parts: Vec<&str> = p.topic.split('/').collect();
 
-                    let Ok(mut st) = state_mqtt.write() else {
-                        continue;
-                    };
+                    'msg: {
+                        let Ok(mut st) = state_mqtt.write() else {
+                            break 'msg;
+                        };
 
-                    // 1. Обновление реестра устройств (не затирая накопленные состояния каналов)
-                    if p.topic == "zigbee/bridge/devices" {
-                        if let Ok(list) = serde_json::from_str::<Vec<DeviceInfo>>(&payload) {
-                            for mut dev in list {
-                                if dev.endpoints.is_empty() {
-                                    dev.endpoints = vec![if dev.ep > 0 { dev.ep } else { 1 }];
-                                }
-                                let key = dev.mac.to_lowercase();
-                                st.devices
-                                    .entry(key)
-                                    .and_modify(|existing| {
-                                        existing.vendor = dev.vendor.clone();
-                                        existing.model = dev.model.clone();
-                                        if existing.dev_type != "sensor" || dev.dev_type == "sensor"
-                                        {
-                                            existing.dev_type = dev.dev_type.clone();
-                                        }
-                                        existing.nwk = dev.nwk.clone();
-                                        existing.lqi = dev.lqi;
-                                        existing.ep = dev.ep;
-                                        if !dev.endpoints.is_empty() {
-                                            for ep in &dev.endpoints {
-                                                if !existing.endpoints.contains(ep) {
-                                                    existing.endpoints.push(*ep);
-                                                }
+                        // 1. Обновление реестра устройств (не затирая накопленные состояния каналов)
+                        if p.topic == "zigbee/bridge/devices" {
+                            if let Ok(list) = serde_json::from_str::<Vec<DeviceInfo>>(&payload) {
+                                for mut dev in list {
+                                    if dev.endpoints.is_empty() {
+                                        dev.endpoints = vec![if dev.ep > 0 { dev.ep } else { 1 }];
+                                    }
+                                    let key = dev.mac.to_lowercase();
+                                    st.devices
+                                        .entry(key)
+                                        .and_modify(|existing| {
+                                            existing.vendor = dev.vendor.clone();
+                                            existing.model = dev.model.clone();
+                                            if existing.dev_type != "sensor"
+                                                || dev.dev_type == "sensor"
+                                            {
+                                                existing.dev_type = dev.dev_type.clone();
                                             }
-                                            existing.endpoints.sort_unstable();
-                                        }
-                                    })
-                                    .or_insert(dev);
-                            }
-                        }
-                        continue;
-                    }
-
-                    if p.topic == "zigbee/bridge/map" {
-                        if let Ok(links) = serde_json::from_str::<Vec<MeshLinkInfo>>(&payload) {
-                            st.links = links;
-                        }
-                        continue;
-                    }
-                    if p.topic == "zigbee/bridge/bindings" {
-                        if let Ok(v) = serde_json::from_str::<Value>(&payload) {
-                            let start = v["start"].as_u64().unwrap_or(0);
-                            if start > 0 && st.bindings["nwk"] == v["nwk"] {
-                                if let (Some(old_items), Some(new_items)) =
-                                    (st.bindings["items"].as_array_mut(), v["items"].as_array())
-                                {
-                                    for item in new_items {
-                                        if !old_items.contains(item) {
-                                            old_items.push(item.clone());
-                                        }
-                                    }
-                                    continue;
+                                            existing.nwk = dev.nwk.clone();
+                                            existing.lqi = dev.lqi;
+                                            existing.ep = dev.ep;
+                                            if !dev.endpoints.is_empty() {
+                                                for ep in &dev.endpoints {
+                                                    if !existing.endpoints.contains(ep) {
+                                                        existing.endpoints.push(*ep);
+                                                    }
+                                                }
+                                                existing.endpoints.sort_unstable();
+                                            }
+                                        })
+                                        .or_insert(dev);
                                 }
                             }
-                            st.bindings = v;
-                        }
-                        continue;
-                    }
-
-                    if p.topic == "zigbee/bridge/event" && payload.contains("device_joined") {
-                        st.permit_join = 0;
-                        continue;
-                    }
-
-                    // 2. Обновления состояний устройств: zigbee/<mac> или zigbee/<mac>/<metric>
-                    if (parts.len() == 2 || parts.len() == 3)
-                        && parts[0] == "zigbee"
-                        && parts[1] != "bridge"
-                    {
-                        let mac = parts[1].to_lowercase();
-                        let metric = parts.get(2).copied().unwrap_or("state");
-                        if metric == "set" {
-                            continue;
+                            break 'msg;
                         }
 
-                        let dev = st.devices.entry(mac.clone()).or_insert_with(|| DeviceInfo {
-                            mac: mac.clone(),
-                            nwk: "—".into(),
-                            vendor: "Zigbee".into(),
-                            model: "Устройство".into(),
-                            dev_type: if metric == "occupancy" {
-                                "sensor".into()
-                            } else {
-                                "dimmer".into()
-                            },
-                            lqi: 255,
-                            ep: 1,
-                            endpoints: vec![1],
-                            ..Default::default()
-                        });
-
-                        match metric {
-                            "occupancy" => {
-                                dev.dev_type = "sensor".into();
-                                dev.occupancy = Some(payload.trim() == "true");
+                        if p.topic == "zigbee/bridge/map" {
+                            if let Ok(links) = serde_json::from_str::<Vec<MeshLinkInfo>>(&payload) {
+                                st.links = links;
                             }
-                            "battery" => {
-                                if let Ok(b) = payload.trim().parse::<u8>() {
-                                    dev.battery = Some(b);
+                            break 'msg;
+                        }
+
+                        if p.topic == "zigbee/bridge/bindings" {
+                            if let Ok(v) = serde_json::from_str::<Value>(&payload) {
+                                let start = v["start"].as_u64().unwrap_or(0);
+                                if start > 0 && st.bindings["nwk"] == v["nwk"] {
+                                    if let (Some(old_items), Some(new_items)) =
+                                        (st.bindings["items"].as_array_mut(), v["items"].as_array())
+                                    {
+                                        for item in new_items {
+                                            if !old_items.contains(item) {
+                                                old_items.push(item.clone());
+                                            }
+                                        }
+                                        break 'msg;
+                                    }
                                 }
+                                st.bindings = v;
                             }
-                            "action" => {
-                                dev.dev_type = "button".into();
-                                dev.action = Some(payload.trim().to_string());
+                            break 'msg;
+                        }
+                        if p.topic == "zigbee/bridge/event" && payload.contains("device_joined") {
+                            st.permit_join = 0;
+                            break 'msg;
+                        }
+
+                        // 2. Обновления состояний устройств: zigbee/<mac> или zigbee/<mac>/<metric>
+                        if (parts.len() == 2 || parts.len() == 3)
+                            && parts[0] == "zigbee"
+                            && parts[1] != "bridge"
+                        {
+                            let mac = parts[1].to_lowercase();
+                            let metric = parts.get(2).copied().unwrap_or("state");
+                            if metric == "set" {
+                                continue 'mqtt_loop;
                             }
-                            "state" => {
-                                if let Ok(v) = serde_json::from_str::<Value>(&payload) {
-                                    let ep = v["endpoint"].as_u64().map(|e| e as u8).unwrap_or(1);
-                                    if !dev.endpoints.contains(&ep) {
-                                        dev.endpoints.push(ep);
-                                        dev.endpoints.sort_unstable();
-                                    }
-                                    let ch = dev.channels.entry(ep).or_default();
-                                    if let Some(s) = v["state"].as_str() {
-                                        ch.state = Some(s.to_uppercase());
-                                    }
-                                    if let Some(b) = v["brightness"].as_u64() {
-                                        ch.brightness = Some(b as u8);
-                                    }
+
+                            let dev = st.devices.entry(mac.clone()).or_insert_with(|| DeviceInfo {
+                                mac: mac.clone(),
+                                nwk: "—".into(),
+                                vendor: "Zigbee".into(),
+                                model: "Устройство".into(),
+                                dev_type: if metric == "occupancy" {
+                                    "sensor".into()
                                 } else {
-                                    let ch = dev.channels.entry(1).or_default();
-                                    ch.state = Some(payload.trim().to_uppercase());
+                                    "dimmer".into()
+                                },
+                                lqi: 255,
+                                ep: 1,
+                                endpoints: vec![1],
+                                ..Default::default()
+                            });
+
+                            match metric {
+                                "occupancy" => {
+                                    dev.dev_type = "sensor".into();
+                                    dev.occupancy = Some(payload.trim() == "true");
                                 }
+                                "battery" => {
+                                    if let Ok(b) = payload.trim().parse::<u8>() {
+                                        dev.battery = Some(b);
+                                    }
+                                }
+                                "action" => {
+                                    dev.dev_type = "button".into();
+                                    dev.action = Some(payload.trim().to_string());
+                                }
+                                "state" => {
+                                    if let Ok(v) = serde_json::from_str::<Value>(&payload) {
+                                        let ep =
+                                            v["endpoint"].as_u64().map(|e| e as u8).unwrap_or(1);
+                                        if !dev.endpoints.contains(&ep) {
+                                            dev.endpoints.push(ep);
+                                            dev.endpoints.sort_unstable();
+                                        }
+                                        let ch = dev.channels.entry(ep).or_default();
+                                        if let Some(s) = v["state"].as_str() {
+                                            ch.state = Some(s.to_uppercase());
+                                        }
+                                        if let Some(b) = v["brightness"].as_u64() {
+                                            ch.brightness = Some(b as u8);
+                                        }
+                                    } else {
+                                        let ch = dev.channels.entry(1).or_default();
+                                        ch.state = Some(payload.trim().to_uppercase());
+                                    }
+                                }
+                                _ => {}
                             }
-                            _ => {}
                         }
+                    } // <-- Здесь RwLock гарантированно отпущен
+
+                    if let Ok(mut list) = sse_clients_mqtt.lock() {
+                        list.retain(|tx| tx.send("update".to_string()).is_ok());
                     }
                 }
                 Err(_) => {
@@ -472,6 +494,39 @@ fn main() {
                     200,
                 )
             }
+            (Method::Get, "/api/events") => {
+                let (tx, rx) = std::sync::mpsc::channel::<String>();
+                if let Ok(mut list) = sse_clients.lock() {
+                    list.push(tx);
+                }
+                thread::spawn(move || {
+                    use std::io::Write;
+                    let mut w = req.into_writer();
+                    let headers = concat!(
+                        "HTTP/1.1 200 OK\r\n",
+                        "Content-Type: text/event-stream\r\n",
+                        "Cache-Control: no-cache\r\n",
+                        "Connection: keep-alive\r\n\r\n",
+                        ": connected\n\n"
+                    );
+                    if w.write_all(headers.as_bytes()).is_err() || w.flush().is_err() {
+                        return;
+                    }
+                    loop {
+                        let msg = match rx.recv_timeout(Duration::from_secs(15)) {
+                            Ok(ev) => format!("data: {}\n\n", ev),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                ": ping\n\n".to_string()
+                            }
+                            Err(_) => break,
+                        };
+                        if w.write_all(msg.as_bytes()).is_err() || w.flush().is_err() {
+                            break;
+                        }
+                    }
+                });
+                continue;
+            }
 
             (Method::Post, "/api/zigbee/cmd") => {
                 let mut body = String::new();
@@ -496,6 +551,7 @@ fn main() {
                     }
                     let topic = format!("zigbee/{}/set", mac_key);
                     pub_mqtt(&topic, cmd.payload.to_string());
+                    notify_ui("update");
                     make_resp(r#"{"status":"ok"}"#.into(), "application/json", 200)
                 } else {
                     make_resp(r#"{"error":"bad json"}"#.into(), "application/json", 400)
@@ -591,6 +647,7 @@ fn main() {
 
                     let msg = format!(r#"{{"mac":"{}","nwk":"{}"}}"#, mac, nwk);
                     pub_mqtt("zigbee/bridge/remove", msg);
+                    notify_ui("update");
                     make_resp(r#"{"status":"removed"}"#.into(), "application/json", 200)
                 } else {
                     make_resp(r#"{"error":"bad json"}"#.into(), "application/json", 400)
@@ -607,6 +664,20 @@ fn main() {
                     make_resp(r#"{"error":"bad json"}"#.into(), "application/json", 400)
                 }
             }
+            (Method::Post, "/api/zigbee/reset") => {
+                pub_mqtt("zigbee/bridge/reset", "1".to_string());
+                if let Ok(mut st) = state.write() {
+                    st.devices.clear();
+                    st.links.clear();
+                    st.bindings = serde_json::json!({"nwk": "", "total": 0, "items": []});
+                }
+                notify_ui("update");
+                Response::from_string(r#"{"ok":true}"#).with_header(
+                    tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
+                        .unwrap(),
+                )
+            }
+
 
             _ => make_resp("Not Found".into(), "text/plain", 404),
         };

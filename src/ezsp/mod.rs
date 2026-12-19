@@ -63,6 +63,7 @@ pub struct EzspHost {
     pub coord_eui64: [u8; 8],
     pub pending_zdo: Vec<DiscoveryTask>,
     pub pending_binds: Vec<PendingBind>,
+    pub pending_read_binds: std::collections::HashSet<u16>,
     pub nodes_by_eui: HashMap<[u8; 8], u16>,
     pub eui_by_node: HashMap<u16, [u8; 8]>,
     pub eps_by_node: HashMap<u16, Vec<u8>>,
@@ -93,6 +94,7 @@ impl EzspHost {
             coord_eui64: [0u8; 8],
             pending_zdo: Vec::new(),
             pending_binds: Vec::new(),
+            pending_read_binds: std::collections::HashSet::new(),
             nodes_by_eui: HashMap::new(),
             eui_by_node: HashMap::new(),
             eps_by_node: HashMap::new(),
@@ -289,9 +291,14 @@ impl EzspHost {
                     .push(crate::devices::DiscoveryTask::ActiveEp(nwk));
             }
             MqttCommand::ReadBindings(nwk) => {
-                log_ts!("MqttCommand::ReadBindings #{{&nvk}}");
+                self.pending_read_binds.insert(nwk);
+                log_ts!(
+                    "[ZDO BIND READ] Читаем таблицу привязок у 0x{:04X} (добавлено в очередь пробуждения)...",
+                    nwk
+                );
                 self.read_bind_table(nwk, 0);
             }
+
             MqttCommand::SyncDevices(list) => {
                 let mut added = 0usize;
                 for (mac, nwk) in list {
@@ -309,6 +316,7 @@ impl EzspHost {
                 }
             }
             MqttCommand::RemoveDevice { mac, nwk } => {
+                // self.open_permit_join(0);
                 let nwk_clean = nwk.trim().trim_start_matches("0x").trim_start_matches("0X");
                 let parsed_nwk = u16::from_str_radix(nwk_clean, 16).ok();
                 let parsed_mac = crate::utils::parse_eui64_hex(&mac);
@@ -331,6 +339,26 @@ impl EzspHost {
                         mac
                     );
                     self.send_zdo_request(node_id, 0x0034, &payload);
+                    if let Some(eui) = target_mac {
+                        for idx in 0..12u8 {
+                            if let Some(resp) = self.send_ezsp(0x0071, &[idx]) {
+                                if resp.first() == Some(&0x00)
+                                    && resp.len() >= 36
+                                    && resp[28..36] == eui
+                                {
+                                    let _ = self.send_ezsp(0x0076, &[idx]);
+                                    log_ts!(
+                                        "[KEY] Освободили слот {} таблицы ключей для удалённого устройства",
+                                        idx
+                                    );
+                                }
+                            }
+                        }
+                        if let Some(old_nwk) = self.nodes_by_eui.remove(&eui) {
+                            self.eui_by_node.remove(&old_nwk);
+                            self.eps_by_node.remove(&old_nwk);
+                        }
+                    }
                 }
 
                 if let Some(eui) = target_mac {
@@ -347,6 +375,30 @@ impl EzspHost {
                 crate::devices::forget_device(target_mac, target_nwk);
                 crate::devices::publish_bridge_state(self);
             }
+            MqttCommand::FactoryReset {} => {
+                log_ts!("[RESET] Выполняем полный сброс NVRAM координатора и кэша устройств...");
+                let _ = self.send_ezsp(0x0020, &[]); // leaveNetwork
+                let _ = self.send_ezsp(0x00B1, &[]); // clearKeyTable
+                std::thread::sleep(std::time::Duration::from_millis(600));
+
+                let all_euis: Vec<[u8; 8]> = self.nodes_by_eui.keys().copied().collect();
+                for eui in all_euis {
+                    let nwk = self.nodes_by_eui.get(&eui).copied();
+                    crate::devices::forget_device(Some(eui), nwk);
+                }
+
+                self.nodes_by_eui.clear();
+                self.eui_by_node.clear();
+                self.eps_by_node.clear();
+                self.pending_zdo.clear();
+                self.pending_binds.clear();
+                self.pending_read_binds.clear();
+
+                let _ = std::fs::remove_file("/etc/zigbee_known.yaml");
+                self.form_clean_network();
+                crate::devices::publish_bridge_state(self);
+            }
+
         }
     }
 
@@ -445,6 +497,14 @@ impl EzspHost {
         };
         let now = std::time::Instant::now();
         let mut to_send = Vec::new();
+
+        if self.pending_read_binds.remove(&node_id) {
+            log_ts!(
+                "[WAKEUP] Устройство 0x{:04X} проснулось — отправляем отложенный ZDO 0x0033...",
+                node_id
+            );
+            self.send_zdo_request(node_id, 0x0033, &[0x01, 0x00]);
+        }
 
         for t in &mut self.pending_binds {
             if t.src_mac == mac {
