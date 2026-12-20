@@ -1,43 +1,93 @@
-# Svelte + Vite
+# rk3328-zigbee
 
-This template should help get you started developing with Svelte in Vite.
+Zigbee 3.0 мост в MQTT и веб-интерфейс на Rust + Svelte 5 для шлюза на базе **Rockchip RK3328** (Dusun DSGW-210) с радиомодулем **Silicon Labs EFR32MG1B** (EZSP v8 / ASHv2).
 
-## Recommended IDE Setup
+## Состав проекта
 
-[VS Code](https://code.visualstudio.com/) + [Svelte](https://marketplace.visualstudio.com/items?itemName=svelte.svelte-vscode).
+В репозитории собираются три бинарника и фронтенд:
+* `rk3328-zigbee` — работа с UART/ASHv2, стек EZSP v8, управление ключами/биндингами и обмен с MQTT.
+* `rk3328-button` — опрос кнопки Power и индикация на RGB-кольце через MQTT.
+* `rk3328-web` — встроенный HTTP/SSE-сервер и веб-интерфейс (`web-svelte/`) для управления устройствами, прямыми связями (Binding), картой сети и сбросом NVRAM.
 
-## Need an official Svelte framework?
-
-Check out [SvelteKit](https://github.com/sveltejs/kit#readme), which is also powered by Vite. Deploy anywhere with its serverless-first approach and adapt to various platforms, with out of the box support for TypeScript, SCSS, and Less, and easily-added support for mdsvex, GraphQL, PostCSS, Tailwind CSS, and more.
-
-## Technical considerations
-
-**Why use this over SvelteKit?**
-
-- It brings its own routing solution which might not be preferable for some users.
-- It is first and foremost a framework that just happens to use Vite under the hood, not a Vite app.
-
-This template contains as little as possible to get started with Vite + Svelte, while taking into account the developer experience with regards to HMR and intellisense. It demonstrates capabilities on par with the other `create-vite` templates and is a good starting point for beginners dipping their toes into a Vite + Svelte project.
-
-Should you later need the extended capabilities and extensibility provided by SvelteKit, the template has been structured similarly to SvelteKit so that it is easy to migrate.
-
-**Why include `.vscode/extensions.json`?**
-
-Other templates indirectly recommend extensions via the README, but this file allows VS Code to prompt the user to install the recommended extension upon opening the project.
-
-**Why enable `checkJs` in the JS template?**
-
-It is likely that most cases of changing variable types in runtime are likely to be accidental, rather than deliberate. This provides advanced typechecking out of the box. Should you like to take advantage of the dynamically-typed nature of JavaScript, it is trivial to change the configuration.
-
-**Why is HMR not preserving my local component state?**
-
-HMR state preservation comes with a number of gotchas! It has been disabled by default in both `svelte-hmr` and `@sveltejs/vite-plugin-svelte` due to its often surprising behavior. You can read the details [here](https://github.com/sveltejs/svelte-hmr/tree/master/packages/svelte-hmr#preservation-of-local-state).
-
-If you have state that's important to retain within a component, consider creating an external store which would not be replaced by HMR.
-
-```js
-// store.js
-// An extremely simple external store
-import { writable } from 'svelte/store'
-export default writable(0)
+```text
+src/
+├── main.rs                 # Инициализация и главный цикл опроса Zigbee
+├── button.rs               # Демон кнопки (GPIO 55) и светодиодного кольца
+├── web.rs                  # HTTP/SSE-сервер, API состояния и веб-интерфейс
+├── quirks.rs               # База устройств (/etc/zigbee_quirks.yaml) и кэш (/etc/zigbee_known.yaml)
+├── utils.rs                # Логирование с временем, GPIO и LED
+├── ash.rs                  # Транспорт ASHv2 (CRC16, рандомизация, byte-stuffing)
+├── mqtt.rs                 # Клиент rumqttc и маршрутизация команд
+├── ezsp/
+│   ├── mod.rs              # EzspHost, очереди пробуждения (WakeupBind) и обмен кадрами
+│   ├── setup.rs            # Настройка стека, эндпоинты и поднятие сети из NVRAM
+│   ├── radio.rs            # Отправка ZDO/ZCL unicast, биндингов и Permit Join
+│   └── callbacks.rs        # Обработка асинхронных событий и ключей от NCP
+└── devices/
+    ├── mod.rs              # Диспетчер ZDO/ZCL-пакетов и команд MQTT
+    ├── common.rs           # Базовые кластеры: On/Off (0x0006), Basic (0x0000), Time (0x000A)
+    ├── dimmer.rs           # Диммеры и лампы (On/Off, яркость 0x0008, цветовая температура 0x0300)
+    ├── motion_sensor.rs    # Датчики движения Occupancy (0x0406) и IAS Zone (0x0500)
+    ├── smart_plug.rs       # Энергомониторинг (0x0B04: напряжение, ток, мощность)
+    └── tuya_smoke.rs       # Устройства Tuya MCU (0xEF00)
 ```
+
+## Железо и система (DSGW-210 / RK3328)
+
+* **UART радиомодуля:** `/dev/ttyUSB1` (`115200 8N1`, программный flow control XON/XOFF)
+* **Питание EFR32MG1B:** `/sys/class/gpio/gpio101` (`1` = вкл)
+* **Сброс EFR32MG1B:** `/sys/class/gpio/gpio80` (`0` -> `1`)
+* **Кнопка Power:** `/sys/class/gpio/gpio55` (удержание >= 2.5 сек открывает сопряжение на 180 сек)
+* **RGB-кольцо:** `/sys/class/leds/led0..5:{red,green,blue}` (контроллер AW9523B, яркость `0..255`)
+* **Хранение кэша устройств:** `/etc/zigbee_known.yaml` (сохраняет вендора, модель, эндпоинты, поддержку `color_temp` и `last_nwk`)
+* **Служба и логи (Buildroot):** `/etc/init.d/S99zigbee`, вывод пишется в `/var/log/zigbee.log`
+
+## Сборка и деплой
+
+Для сборки фронтенда (Svelte 5 + Vite) и кросс-компиляции Rust под `aarch64`:
+
+```bash
+rustup target add aarch64-unknown-linux-gnu
+make build   # собрать web-svelte и бинарники в target/aarch64-unknown-linux-gnu/release/
+make deploy  # собрать, скопировать на шлюз через scp и перезапустить S99zigbee
+```
+
+Запуск с подробным выводом кадров ASHv2 и сырых ZCL-пакетов:
+```sh
+./rk3328-zigbee --ash
+```
+
+## MQTT-топики
+
+Брокер по умолчанию: `127.0.0.1:1883`.
+В `<device>` передаётся короткий адрес (`0x12F1`) или полный MAC (`0x00158d00025e526a`).
+
+### Сеть и мост
+* `zigbee/bridge/permit_join` — открыть (`"180"`) или закрыть (`"0"`) сопряжение
+* `zigbee/bridge/state` — статус шлюза (`"online"`)
+* `zigbee/bridge/devices` — список устройств, их эндпоинтов и возможностей (`color_temp_eps`)
+* `zigbee/bridge/map` — таблица маршрутизации и связей (LQI)
+* `zigbee/bridge/read_bindings` — запрос таблицы привязок устройства (с постановкой в очередь пробуждения для батарейных датчиков)
+* `zigbee/bridge/bindings` — прочитанные записи привязок устройства
+* `zigbee/bridge/bind` / `zigbee/bridge/unbind` — создание и удаление прямых ZDO-привязок (`Binding`) между устройствами
+* `zigbee/bridge/remove` — удаление устройства из сети (`Mgmt_Leave_req`) и очистка кэша
+* `zigbee/bridge/reset` — полный сброс NVRAM координатора, таблицы ключей и кэша устройств
+* `zigbee/bridge/event` — события сети (`{"type":"device_joined"}`)
+
+### Управление (`zigbee/<device>/set`)
+* Включение/выключение: `{"state": "ON"}`, `{"state": "OFF"}`, `"TOGGLE"` (опционально `"endpoint": 1..3`)
+* Яркость (`0..254`): `{"brightness": 120, "transition": 3}`
+* Цветовая температура (`153..500` миред): `{"color_temp": 370, "transition": 3}`
+* Запрос показаний розетки: `{"get": true}`
+
+### Входящие данные от устройств
+* `zigbee/<mac>` — репорты состояния, яркости и температуры (`{"endpoint":1,"state":"ON","brightness":254,"color_temp":370}`)
+* `zigbee/<mac>/occupancy` — движение (`"true"` / `"false"`)
+* `zigbee/<mac>/smoke` — датчик дыма (`"true"` / `"false"`)
+* `zigbee/<mac>/power` — показания розетки (`{"voltage":229,"current":0.435,"power":98}`)
+
+## Добавление нового устройства
+
+1. Добавить модуль в `src/devices/<name>.rs`.
+2. Зарегистрировать его в `src/devices/mod.rs` (`dispatch_incoming_zcl` и/или `dispatch_mqtt_command`).
+3. При необходимости добавить правило отображения в `quirks.yaml`.
