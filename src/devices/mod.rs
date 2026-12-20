@@ -62,6 +62,7 @@ pub enum DiscoveryTask {
     ClearPendingBind(u16),
     ReadBindings(u16, u8),
     AddTransientKey([u8; 8]),
+    IeeeAddrReq(u16),
 }
 
 pub struct ZclPacketCtx<'a> {
@@ -249,7 +250,7 @@ pub fn forget_device(mac: Option<[u8; 8]>, nwk: Option<u16>) {
 /// Диспетчер входящих ZCL-пакетов от устройств
 pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
     let sender = ctx.sender;
-    let src_ep = ctx.src_ep;
+    // let src_ep = ctx.src_ep;
 
     match ctx.cluster_id {
         0x0000 => {
@@ -263,23 +264,15 @@ pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
             }
         }
         0x0001 => {
+            common::handle_basic_cluster(&ctx);
             let cmd = ctx.zcl_data.get(2).copied().unwrap_or(0);
             if cmd == 0x0A && !motion_sensor::is_sensor_active(sender) {
                 motion_sensor::mark_sensor_active(sender);
-                ctx.pending_zdo.push(DiscoveryTask::EnrollDevice {
-                    node_id: sender,
-                    ep: src_ep,
-                    has_basic: false,
-                    has_battery: false,
-                    has_ias: true,
-                    has_occupancy: true,
-                    has_onoff: true,
-                    has_level: false,
-                });
+                ctx.pending_zdo.push(DiscoveryTask::ActiveEp(sender));
             }
         }
 
-        0x0006 | 0x0008 => dimmer::handle_dimmer_cluster(&ctx),
+        0x0006 | 0x0008 | 0x0300 => dimmer::handle_dimmer_cluster(&ctx),
         0x000A => common::handle_time_cluster(&mut ctx),
         0x0406 => motion_sensor::handle_occupancy_cluster(&mut ctx),
         0x0500 => motion_sensor::handle_ias_cluster(&mut ctx),
@@ -293,6 +286,18 @@ pub fn dispatch_incoming_zcl(mut ctx: ZclPacketCtx<'_>) {
 
 pub fn execute_discovery_task(host: &mut EzspHost, task: DiscoveryTask) {
     match task {
+        DiscoveryTask::IeeeAddrReq(nwk) => {
+            let mut payload = Vec::with_capacity(4);
+            payload.extend_from_slice(&nwk.to_le_bytes());
+            payload.push(0x00); // Single device response
+            payload.push(0x00); // startIndex = 0
+            log_ts!(
+                "[ZDO] Неизвестный NodeID 0x{:04X} — запрашиваем IEEE_addr_req (0x0001)...",
+                nwk
+            );
+            host.send_zdo_request(nwk, 0x0001, &payload);
+        }
+
         DiscoveryTask::AddTransientKey(mac) => {
             let mut tlk = Vec::with_capacity(24);
             tlk.extend_from_slice(&mac);
@@ -429,7 +434,7 @@ pub fn parse_zdo_and_discovery(
     let b = |slice: &[u8], idx: usize| -> u8 { slice.get(idx).copied().unwrap_or(0) };
 
     match cluster_id {
-        0x8000 if zcl_data.len() >= 12 => {
+        0x8000 | 0x8001 if zcl_data.len() >= 12 => {
             let status = b(zcl_data, 1);
             if status == 0x00 {
                 let mac = [
@@ -445,13 +450,16 @@ pub fn parse_zdo_and_discovery(
                 let nwk = u16::from_le_bytes([b(zcl_data, 10), b(zcl_data, 11)]);
                 nodes_by_eui.insert(mac, nwk);
                 eui_by_node.insert(nwk, mac);
+                let mac_str = crate::utils::format_eui64_hex(&mac);
+                crate::quirks::update_device_nwk(&mac_str, nwk);
                 log_ts!(
-                    "   └─ [ONLINE] Роутер MAC={} ответил -> NodeID=0x{:04X}",
-                    crate::utils::format_eui64_hex(&mac),
+                    "   └─ [ONLINE] Устройство MAC={} ответило -> NodeID=0x{:04X}",
+                    mac_str,
                     nwk
                 );
             }
         }
+
         0x8004 if zcl_data.len() >= 12 => {
             let status = b(zcl_data, 1);
             let nwk = u16::from_le_bytes([b(zcl_data, 2), b(zcl_data, 3)]);
@@ -507,6 +515,12 @@ pub fn parse_zdo_and_discovery(
                 if let Some(mac) = eui_by_node.get(&nwk) {
                     let mac_str = format_eui64_hex(mac);
                     crate::quirks::register_endpoint_capabilities(&mac_str, ep, has_color_temp);
+                    let has_color_temp = in_clusters.iter().any(|c| c == "0x0300");
+                    if let Some(mac) = eui_by_node.get(&nwk) {
+                        let mac_str = format_eui64_hex(mac);
+                        crate::quirks::register_endpoint_capabilities(&mac_str, ep, has_color_temp);
+                        pending_zdo.push(DiscoveryTask::RefreshBridge);
+                    }
                 }
 
                 if has_basic || has_battery || has_ias || has_onoff {
@@ -569,6 +583,7 @@ pub fn parse_zdo_and_discovery(
             ];
             nodes_by_eui.insert(mac, nwk);
             eui_by_node.insert(nwk, mac);
+            crate::quirks::update_device_nwk(&crate::utils::format_eui64_hex(&mac), nwk);
             log_ts!(
                 "[ANNOUNCE] Устройство 0x{:04X} (MAC {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}) в сети!",
                 nwk, b(zcl_data, 10), b(zcl_data, 9), b(zcl_data, 8), b(zcl_data, 7),
@@ -610,6 +625,10 @@ pub fn parse_zdo_and_discovery(
                             if nwk != 0x0000 {
                                 nodes_by_eui.insert(mac, nwk);
                                 eui_by_node.insert(nwk, mac);
+                                crate::quirks::update_device_nwk(
+                                    &crate::utils::format_eui64_hex(&mac),
+                                    nwk,
+                                );
                             }
                             add_mesh_link(sender, nwk, mac, dev_type, relationship, lqi);
                         }

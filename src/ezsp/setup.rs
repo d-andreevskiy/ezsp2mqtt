@@ -160,9 +160,6 @@ impl EzspHost {
         self.load_transient_tclk();
     }
 
-
-
-
     pub fn form_clean_network(&mut self) {
         log_ts!("[EZSP] Формируем новую чистую сеть Zigbee 3.0...");
         let _ = self.send_ezsp(0x0055, &[0x00, 0x03]);
@@ -246,6 +243,11 @@ impl EzspHost {
     pub fn sync_devices_from_ncp(&mut self) {
         log_ts!("[NCP] Читаем список привязанных устройств из NVRAM модема...");
         crate::devices::clear_mesh_links();
+
+        for (mac, nwk) in crate::quirks::get_all_known_nwk() {
+            self.nodes_by_eui.insert(mac, nwk);
+            self.eui_by_node.insert(nwk, mac);
+        }
 
         // 0. Широковещательная перекличка всех включённых роутеров (лампы, розетки)
         self.send_zdo_broadcast(0x0031, &[0x01, 0x00]);

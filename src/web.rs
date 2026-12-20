@@ -308,6 +308,9 @@ fn main() {
                                         dev.endpoints = vec![if dev.ep > 0 { dev.ep } else { 1 }];
                                     }
                                     let key = dev.mac.to_lowercase();
+                                    if key.len() < 16 {
+                                        continue 'mqtt_loop;
+                                    }
                                     st.devices
                                         .entry(key)
                                         .and_modify(|existing| {

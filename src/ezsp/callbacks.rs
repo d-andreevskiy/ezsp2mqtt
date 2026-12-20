@@ -129,10 +129,17 @@ pub fn handle_async_callback(
                     }
                     pulse_led("led0:green");
 
-                    let dev_topic_prefix = eui_by_node
-                        .get(&sender)
-                        .map(format_eui64_hex)
-                        .unwrap_or_else(|| format!("0x{:04x}", sender));
+                    let Some(mac_bytes) = eui_by_node.get(&sender) else {
+                        if !pending_zdo
+                            .iter()
+                            .any(|t| matches!(t, DiscoveryTask::IeeeAddrReq(n) if *n == sender))
+                        {
+                            pending_zdo.push(DiscoveryTask::IeeeAddrReq(sender));
+                        }
+                        return;
+                    };
+
+                    let dev_topic_prefix = format_eui64_hex(mac_bytes);
 
                     let ctx = ZclPacketCtx {
                         sender,

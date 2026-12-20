@@ -28,6 +28,8 @@ pub struct KnownDevice {
     pub endpoints: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub color_temp_eps: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_nwk: Option<u16>,
 }
 
 static RULES: OnceLock<Vec<QuirkRule>> = OnceLock::new();
@@ -231,4 +233,32 @@ pub fn get_color_temp_eps(mac_hex: &str) -> Vec<u8> {
         .ok()
         .and_then(|m| m.get(&key).map(|kd| kd.color_temp_eps.clone()))
         .unwrap_or_default()
+}
+
+pub fn update_device_nwk(mac_hex: &str, nwk: u16) {
+    if nwk == 0x0000 || nwk == 0xFFFF {
+        return;
+    }
+    let key = mac_hex.to_lowercase();
+    let mutex = KNOWN.get_or_init(|| Mutex::new(load_known()));
+    if let Ok(mut map) = mutex.lock() {
+        let entry = map.entry(key).or_default();
+        if entry.last_nwk != Some(nwk) {
+            entry.last_nwk = Some(nwk);
+            save_known(&map);
+        }
+    }
+}
+
+pub fn get_all_known_nwk() -> Vec<([u8; 8], u16)> {
+    let mutex = KNOWN.get_or_init(|| Mutex::new(load_known()));
+    let mut out = Vec::new();
+    if let Ok(map) = mutex.lock() {
+        for (mac_str, kd) in map.iter() {
+            if let (Some(mac), Some(nwk)) = (crate::utils::parse_eui64_hex(mac_str), kd.last_nwk) {
+                out.push((mac, nwk));
+            }
+        }
+    }
+    out
 }
