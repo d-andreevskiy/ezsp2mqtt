@@ -23,6 +23,8 @@ struct ChannelState {
     state: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     brightness: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_temp: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -44,6 +46,8 @@ struct DeviceInfo {
     occupancy: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     battery: Option<u8>,
+    #[serde(default)]
+    pub color_temp_eps: Vec<u8>,
     pub action: Option<String>,
 }
 
@@ -325,6 +329,10 @@ fn main() {
                                                 }
                                                 existing.endpoints.sort_unstable();
                                             }
+                                            if !dev.color_temp_eps.is_empty() {
+                                                existing.color_temp_eps =
+                                                    dev.color_temp_eps.clone();
+                                            }
                                         })
                                         .or_insert(dev);
                                 }
@@ -418,6 +426,9 @@ fn main() {
                                         }
                                         if let Some(b) = v["brightness"].as_u64() {
                                             ch.brightness = Some(b as u8);
+                                        }
+                                        if let Some(ct) = v["color_temp"].as_u64() {
+                                            ch.color_temp = Some(ct as u16);
                                         }
                                     } else {
                                         let ch = dev.channels.entry(1).or_default();
@@ -546,6 +557,9 @@ fn main() {
                             if let Some(b) = cmd.payload["brightness"].as_u64() {
                                 ch.brightness = Some(b as u8);
                                 ch.state = Some(if b > 0 { "ON".into() } else { "OFF".into() });
+                            }
+                            if let Some(ct) = cmd.payload["color_temp"].as_u64() {
+                                ch.color_temp = Some(ct as u16);
                             }
                         }
                     }
@@ -677,7 +691,6 @@ fn main() {
                         .unwrap(),
                 )
             }
-
 
             _ => make_resp("Not Found".into(), "text/plain", 404),
         };

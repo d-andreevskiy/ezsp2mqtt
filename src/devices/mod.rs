@@ -212,9 +212,9 @@ pub fn publish_bridge_state(host: &EzspHost) {
                 .cloned()
                 .unwrap_or_else(|| vec![host.device_ep(nwk)])
         });
-
+        let ct_eps = crate::quirks::get_color_temp_eps(&mac_hex);
         dev_items.push(format!(
-            r#"{{"mac":"{}","nwk":"0x{:04X}","vendor":"{}","model":"{}","type":"{}","lqi":{},"ep":{},"endpoints":{:?}}}"#,
+            r#"{{"mac":"{}","nwk":"0x{:04X}","vendor":"{}","model":"{}","type":"{}","lqi":{},"ep":{},"endpoints":{:?},"color_temp_eps":{:?}}}"#,
             mac_hex,
             nwk,
             vendor,
@@ -222,7 +222,8 @@ pub fn publish_bridge_state(host: &EzspHost) {
             dev_type,
             lqi,
             eps.first().copied().unwrap_or(1),
-            eps
+            eps,
+            ct_eps
         ));
     }
     let devs_json = format!("[{}]", dev_items.join(","));
@@ -501,6 +502,12 @@ pub fn parse_zdo_and_discovery(
                 let has_occupancy = in_clusters.iter().any(|c| c == "0x0406");
                 let has_onoff = in_clusters.iter().any(|c| c == "0x0006");
                 let has_level = in_clusters.iter().any(|c| c == "0x0008");
+
+                let has_color_temp = in_clusters.iter().any(|c| c == "0x0300");
+                if let Some(mac) = eui_by_node.get(&nwk) {
+                    let mac_str = format_eui64_hex(mac);
+                    crate::quirks::register_endpoint_capabilities(&mac_str, ep, has_color_temp);
+                }
 
                 if has_basic || has_battery || has_ias || has_onoff {
                     pending_zdo.push(DiscoveryTask::EnrollDevice {

@@ -26,6 +26,8 @@ pub struct KnownDevice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inferred_type: Option<String>,
     pub endpoints: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub color_temp_eps: Vec<u8>,
 }
 
 static RULES: OnceLock<Vec<QuirkRule>> = OnceLock::new();
@@ -193,4 +195,40 @@ pub fn register_device_clusters(mac_hex: &str, dev_type: &str, eps: &[u8]) {
             save_known(&map);
         }
     }
+}
+
+pub fn register_endpoint_capabilities(mac_hex: &str, ep: u8, has_color_temp: bool) {
+    let key = mac_hex.to_lowercase();
+    let mutex = KNOWN.get_or_init(|| Mutex::new(load_known()));
+    if let Ok(mut map) = mutex.lock() {
+        let entry = map.entry(key).or_default();
+        let mut changed = false;
+
+        let eps = entry.endpoints.get_or_insert_with(Vec::new);
+        if !eps.contains(&ep) {
+            eps.push(ep);
+            eps.sort_unstable();
+            changed = true;
+        }
+
+        if has_color_temp && !entry.color_temp_eps.contains(&ep) {
+            entry.color_temp_eps.push(ep);
+            entry.color_temp_eps.sort_unstable();
+            changed = true;
+        }
+
+        if changed {
+            save_known(&map);
+        }
+    }
+}
+
+pub fn get_color_temp_eps(mac_hex: &str) -> Vec<u8> {
+    let key = mac_hex.to_lowercase();
+    KNOWN
+        .get_or_init(|| Mutex::new(load_known()))
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&key).map(|kd| kd.color_temp_eps.clone()))
+        .unwrap_or_default()
 }

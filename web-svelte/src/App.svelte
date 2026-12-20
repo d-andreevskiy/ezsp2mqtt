@@ -286,6 +286,28 @@
                           transition: 3,
                         })}
                     />
+
+                    {#if d.color_temp_eps?.includes(ep)}
+                      <div class="row" style="margin-top: 8px;">
+                        <span class="muted-sm">❄️ Холодный</span>
+                        <span class="muted-sm">
+                          {Math.round(1000000 / (c.color_temp || 270))} K
+                        </span>
+                        <span class="muted-sm">🔥 Тёплый</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="153"
+                        max="370"
+                        value={c.color_temp || 270}
+                        onchange={(e) =>
+                          sendCmd(d.mac, {
+                            endpoint: ep,
+                            color_temp: +e.target.value,
+                            transition: 3,
+                          })}
+                      />
+                    {/if}
                   {/if}
                 </div>
               {/each}
